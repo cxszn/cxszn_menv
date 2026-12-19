@@ -32,6 +32,7 @@ pub(super) fn confirmation_summary(
         "action": plan.request.action, "family": plan.request.family,
         "runtimeId": plan.request.runtime_id, "targetRuntimeId": plan.request.target_runtime_id,
         "actor": plan.request.actor, "backupSource": plan.backup_source,
+        "phpCommands": plan.php_commands,
         "verifiedRuntime": verified_runtime,
         "expiresAtEpochSeconds": plan.expires_at_epoch_seconds,
     })

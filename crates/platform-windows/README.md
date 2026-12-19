@@ -7,10 +7,9 @@ after writing, and broadcasts `WM_SETTINGCHANGE`. It never writes HKLM,
 machine PATH, PowerShell profiles, or shell scripts.
 
 `shim.rs` keeps the fixed app-owned `bin` directory free of script launchers.
-On the same volume the PHP shim is an NTFS hard link to a validated absolute
-`php.exe` target. For a cross-volume target it copies the trusted
-`cxszn-menv.exe` launcher and stores the absolute target in an app-owned
-`php.target` record; the launcher forwards arguments without copying PHP or
+The desktop resolves its console launcher at `bin\cxszn-menv.exe` under the
+client root. Each PHP command in the user data directory has its own
+`.target` record. The launcher forwards arguments without copying PHP or
 changing the caller's working directory. UNC/device paths, reparse/symlink
 targets, and unowned existing destinations fail closed. Activation stages the
 new shim and record before replacing the previous app-owned pair and restores

@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cxszn-menv.local/schema/native-web-service-v1",
+  "title": "MEnv native PHP service and saved site contracts",
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "serverId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "siteId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![\\s\\S])" },
+    "siteName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "\\S",
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "localWindowsPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z]:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+      "not": { "pattern": "[ .](?:[\\\\/]|$)" }
+    },
+    "siteIniPath": {
+      "$ref": "#/$defs/localWindowsPath",
+      "pattern": "\\.[Ii][Nn][Ii](?![\\s\\S])"
+    },
+    "siteRunDirectory": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:/[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+      "not": { "pattern": "[ .](?:/|$)", "not": { "const": "." } }
+    },
+    "siteFramework": { "enum": ["laravel", "thinkphp", "symfony", "yii2", "codeigniter", "wordpress", "php", "custom"] },
+    "siteServerMode": { "enum": ["auto", "php", "laravel"] },
+    "siteIniMode": { "enum": ["version", "minimal", "custom"] },
+    "siteProject": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["projectRoot", "runDirectory", "framework", "serverMode", "iniMode", "iniPath"],
+      "properties": {
+        "projectRoot": { "$ref": "#/$defs/localWindowsPath" },
+        "runDirectory": { "$ref": "#/$defs/siteRunDirectory" },
+        "framework": { "$ref": "#/$defs/siteFramework" },
+        "serverMode": { "$ref": "#/$defs/siteServerMode" },
+        "iniMode": { "$ref": "#/$defs/siteIniMode" },
+        "iniPath": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "iniMode": { "const": "custom" } } },
+      "then": { "properties": { "iniPath": { "$ref": "#/$defs/siteIniPath" } } },
+      "else": { "properties": { "iniPath": { "type": "null" } } }
+    },
+    "serverInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serverId", "runtimeId", "version", "docroot", "endpoint", "logPath", "name", "port", "pid", "executablePath"],
+      "properties": {
+        "serverId": { "$ref": "#/$defs/serverId" },
+        "siteId": { "$ref": "#/$defs/siteId" },
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "version": { "$ref": "#/$defs/text" },
+        "docroot": { "$ref": "#/$defs/text" },
+        "endpoint": { "type": "string", "pattern": "^127\\.0\\.0\\.1:[0-9]{4,5}$" },
+        "logPath": { "$ref": "#/$defs/text" },
+        "name": { "$ref": "#/$defs/siteName" },
+        "port": { "$ref": "#/$defs/port" },
+        "pid": { "type": "integer", "minimum": 1 },
+        "executablePath": { "$ref": "#/$defs/text" },
+        "project": { "$ref": "#/$defs/siteProject" },
+        "diagnostic": { "type": "boolean" }
+      },
+      "if": { "required": ["diagnostic"], "properties": { "diagnostic": { "const": true } } },
+      "then": { "required": ["siteId"] }
+    },
+    "siteListItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "runtimeId", "executablePath", "version", "name", "docroot", "port", "createdAt", "updatedAt", "bindingRemoved"],
+      "properties": {
+        "id": { "$ref": "#/$defs/siteId" },
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "executablePath": { "$ref": "#/$defs/text" },
+        "version": { "$ref": "#/$defs/text" },
+        "name": { "$ref": "#/$defs/siteName" },
+        "docroot": { "$ref": "#/$defs/text" },
+        "port": { "$ref": "#/$defs/port" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "bindingRemoved": { "type": "boolean" },
+        "canDiagnose": { "type": "boolean", "description": "The saved configuration permits a one-off launch without php.ini, independent of the current process. Check the live diagnostic flag separately." },
+        "problem": { "type": ["string", "null"] },
+        "project": { "$ref": "#/$defs/siteProject" }
+      }
+    },
+    "siteInspectionInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectRoot", "runDirectory", "runtimeId", "port", "excludeSiteId", "iniMode", "iniPath", "serverMode"],
+      "properties": {
+        "projectRoot": { "type": "string" },
+        "runDirectory": { "type": ["string", "null"] },
+        "runtimeId": { "type": ["string", "null"] },
+        "port": { "type": ["number", "null"] },
+        "excludeSiteId": { "type": ["string", "null"] },
+        "iniMode": { "$ref": "#/$defs/siteIniMode" },
+        "iniPath": { "type": ["string", "null"] },
+        "serverMode": { "$ref": "#/$defs/siteServerMode" }
+      }
+    },
+    "siteInspection": {
+      "title": "inspect_php_site_project result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectRoot", "framework", "runDirectory", "directories", "docroot", "entry", "phpRequirement", "phpCompatible", "composerReady", "laravelRouter", "warnings", "blockers", "versionIniPath", "versionIniExists", "portProblem", "iniProblem"],
+      "properties": {
+        "projectRoot": { "type": "string" },
+        "framework": { "type": "string" },
+        "runDirectory": { "type": "string" },
+        "directories": { "$ref": "#/$defs/strings" },
+        "docroot": { "type": "string" },
+        "entry": { "type": ["string", "null"] },
+        "phpRequirement": { "type": ["string", "null"] },
+        "phpCompatible": { "type": ["boolean", "null"] },
+        "composerReady": { "type": ["boolean", "null"] },
+        "laravelRouter": { "type": ["string", "null"] },
+        "warnings": { "$ref": "#/$defs/strings" },
+        "blockers": { "$ref": "#/$defs/strings" },
+        "versionIniPath": {
+          "anyOf": [{ "$ref": "#/$defs/siteIniPath" }, { "type": "null" }],
+          "description": "Resolves to php.ini alongside the selected php.exe first. A managed installation without that file may use its legacy configuration file."
+        },
+        "versionIniExists": { "type": "boolean" },
+        "portProblem": { "type": ["string", "null"] },
+        "iniProblem": { "type": ["string", "null"] },
+        "canCreateProjectIni": { "type": "boolean" }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId", "docroot", "host", "port"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "docroot": { "$ref": "#/$defs/text" },
+        "host": { "enum": ["127.0.0.1", "localhost"] },
+        "port": { "$ref": "#/$defs/port" },
+        "name": { "$ref": "#/$defs/siteName" },
+        "allowDuplicate": { "type": "boolean" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serverId"],
+      "properties": { "serverId": { "$ref": "#/$defs/serverId" } }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["siteId"],
+      "properties": { "siteId": { "$ref": "#/$defs/siteId" } }
+    },
+    {
+      "title": "diagnose_php_site arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["siteId", "expectedServerId"],
+      "properties": {
+        "siteId": { "$ref": "#/$defs/siteId" },
+        "expectedServerId": { "anyOf": [{ "$ref": "#/$defs/serverId" }, { "type": "null" }] }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["draft", "siteId", "idempotencyKey"],
+      "properties": {
+        "draft": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["id", "runtimeId", "name", "docroot", "port", "allowDuplicate"],
+          "properties": {
+            "id": { "type": ["string", "null"] },
+            "runtimeId": { "$ref": "#/$defs/text" },
+            "name": { "$ref": "#/$defs/siteName" },
+            "docroot": { "$ref": "#/$defs/text" },
+            "port": { "$ref": "#/$defs/port" },
+            "allowDuplicate": { "type": "boolean" },
+            "project": { "$ref": "#/$defs/siteProject" }
+          }
+        },
+        "siteId": { "anyOf": [{ "$ref": "#/$defs/siteId" }, { "type": "null" }] },
+        "idempotencyKey": { "$ref": "#/$defs/text" }
+      },
+      "if": { "properties": { "siteId": { "type": "null" } } },
+      "then": { "properties": { "draft": { "type": "object", "properties": { "id": { "type": "null" } } } } },
+      "else": { "properties": { "draft": { "properties": { "id": { "$ref": "#/$defs/siteId" } } } } }
+    },
+    { "$ref": "#/$defs/serverInfo" },
+    {
+      "type": "array",
+      "anyOf": [
+        { "items": { "$ref": "#/$defs/serverInfo" } },
+        { "items": { "$ref": "#/$defs/siteListItem" } }
+      ]
+    },
+    { "$ref": "#/$defs/port" },
+    {
+      "title": "choose_php_site_ini arguments",
+      "type": "object",
+      "additionalProperties": false
+    },
+    {
+      "title": "choose_php_site_ini result",
+      "anyOf": [{ "$ref": "#/$defs/siteIniPath" }, { "type": "null" }]
+    },
+    {
+      "title": "inspect_php_site_project arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input"],
+      "properties": { "input": { "$ref": "#/$defs/siteInspectionInput" } }
+    },
+    { "$ref": "#/$defs/siteInspection" },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "detected", "checkedPaths", "configPaths", "phpReferences", "warnings", "readErrors"],
+      "properties": {
+        "server": { "enum": ["IIS", "Apache", "Nginx"] },
+        "detected": { "type": "boolean" },
+        "checkedPaths": { "$ref": "#/$defs/strings" },
+        "configPaths": { "$ref": "#/$defs/strings" },
+        "phpReferences": { "$ref": "#/$defs/strings" },
+        "warnings": { "$ref": "#/$defs/strings" },
+        "readErrors": { "$ref": "#/$defs/strings" }
+      }
+    }
+  ]
+}

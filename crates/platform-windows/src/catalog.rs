@@ -238,7 +238,7 @@ pub fn list_php_artifacts(
         .collect()
 }
 
-/// Create the existing safe downloader specification for one catalog entry.
+/// Create the legacy downloader specification for one catalog entry.
 /// `data_root` is the user's local MEnv data directory, not an arbitrary URL or
 /// executable path.  The operation remains a plan; no network or filesystem
 /// write occurs here.
@@ -246,6 +246,133 @@ pub fn create_php_install_spec(
     catalog: &PhpCatalogDocument,
     artifact_id: &str,
     data_root: &Path,
+) -> Result<PhpArtifactInstallSpec, CatalogError> {
+    create_install_spec(catalog, artifact_id, data_root, None)
+}
+
+pub fn create_client_php_install_spec(
+    catalog: &PhpCatalogDocument,
+    artifact_id: &str,
+    data_root: &Path,
+    client_root: &Path,
+) -> Result<PhpArtifactInstallSpec, CatalogError> {
+    let client_root = normalize_client_windows_path(client_root)
+        .map_err(|error| CatalogError::InvalidMetadata(error.to_string()))?;
+    create_install_spec(catalog, artifact_id, data_root, Some(&client_root))
+}
+
+#[cfg(windows)]
+pub fn client_directory() -> Result<PathBuf, cxszn_menv_ports::PortError> {
+    use cxszn_menv_ports::PortError;
+    let executable = std::env::current_exe()
+        .map_err(|error| PortError::Platform(format!("read MEnv executable path: {error}")))?;
+    client_directory_for(&executable)
+}
+
+#[cfg(windows)]
+pub fn client_desktop_executable() -> Result<PathBuf, cxszn_menv_ports::PortError> {
+    checked_client_executable(&client_directory()?.join("MEnv.exe"))
+}
+
+#[cfg(windows)]
+fn client_directory_for(executable: &Path) -> Result<PathBuf, cxszn_menv_ports::PortError> {
+    use cxszn_menv_ports::PortError;
+
+    let executable = checked_client_executable(executable)?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| PortError::InvalidPath("MEnv executable has no parent directory".into()))?;
+    if executable
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("cxszn-menv.exe"))
+        && directory
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    {
+        let root = directory
+            .parent()
+            .ok_or_else(|| PortError::InvalidPath("MEnv bin has no parent directory".into()))?;
+        let desktop = root.join("MEnv.exe");
+        match std::fs::symlink_metadata(&desktop) {
+            Ok(_) => {
+                checked_client_executable(&desktop)?;
+                return Ok(root.to_path_buf());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A flat development directory can itself be named bin.
+                checked_client_executable(&directory.join("MEnv.exe"))?;
+            }
+            Err(error) => {
+                return Err(PortError::Platform(format!(
+                    "check MEnv desktop executable: {error}"
+                )))
+            }
+        }
+    }
+    Ok(directory.to_path_buf())
+}
+
+#[cfg(windows)]
+pub(crate) fn checked_client_executable(
+    executable: &Path,
+) -> Result<PathBuf, cxszn_menv_ports::PortError> {
+    use cxszn_menv_ports::PortError;
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    let normalized = normalize_client_windows_path(executable)?;
+    // Windows assigns 2, 3, 5 and 6 to local removable, fixed, CD and RAM drives.
+    if !matches!(
+        unsafe { GetDriveTypeW(&HSTRING::from(&normalized[..3])) },
+        2 | 3 | 5 | 6
+    ) {
+        return Err(PortError::InvalidPath(
+            "MEnv must run from a local drive".into(),
+        ));
+    }
+    let executable = Path::new(&normalized);
+    crate::php_ini::ensure_no_reparse(executable, false)?;
+    if !executable.is_file() {
+        return Err(PortError::InvalidPath(
+            "MEnv executable must be a regular file".into(),
+        ));
+    }
+    let canonical = executable
+        .canonicalize()
+        .map_err(|error| PortError::Platform(format!("resolve MEnv executable: {error}")))?;
+    let normalized = normalize_client_windows_path(&canonical)?;
+    let executable = Path::new(&normalized);
+    crate::php_ini::ensure_no_reparse(executable, false)?;
+    Ok(executable.to_path_buf())
+}
+
+fn normalize_client_windows_path(path: &Path) -> Result<String, cxszn_menv_ports::PortError> {
+    use cxszn_menv_ports::PortError;
+
+    let raw = path
+        .to_str()
+        .ok_or_else(|| PortError::InvalidPath("invalid MEnv path".into()))?;
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let normalized = crate::path::validate_local_windows_path(Path::new(raw))?;
+    let relative = &normalized[3..];
+    if raw.trim() != raw
+        || (!relative.is_empty()
+            && relative.split('\\').any(|part| {
+                part.is_empty() || part.ends_with([' ', '.']) || part.contains([':', '\0'])
+            }))
+    {
+        return Err(PortError::InvalidPath(
+            "invalid MEnv path components".into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn create_install_spec(
+    catalog: &PhpCatalogDocument,
+    artifact_id: &str,
+    data_root: &Path,
+    client_root: Option<&str>,
 ) -> Result<PhpArtifactInstallSpec, CatalogError> {
     validate_php_catalog(catalog)?;
     let artifact = catalog
@@ -270,11 +397,26 @@ pub fn create_php_install_spec(
     let root = crate::path::validate_local_windows_path(data_root)
         .map_err(|error| CatalogError::InvalidMetadata(error.to_string()))?;
     let root = root.trim_end_matches('\\');
-    let staging_root = windows_join(root, &["staging"]);
-    let managed_directory = windows_join(
-        root,
-        &["versions", "php", &artifact.version, &artifact.arch],
-    );
+    let (staging_root, managed_directory) = if let Some(client_root) = client_root {
+        if !is_full_php_version(&artifact.version) {
+            return Err(CatalogError::InvalidMetadata(
+                "the installation directory requires a full three-part PHP version".into(),
+            ));
+        }
+        let client_root = client_root.trim_end_matches('\\');
+        (
+            windows_join(client_root, &["env", "staging"]),
+            windows_join(client_root, &["env", "php", &artifact.version]),
+        )
+    } else {
+        (
+            windows_join(root, &["staging"]),
+            windows_join(
+                root,
+                &["versions", "php", &artifact.version, &artifact.arch],
+            ),
+        )
+    };
     let source = &artifact.source;
     let url = format!("https://{}{}", source.host, source.artifact_path);
     let spec = PhpArtifactInstallSpec {
@@ -665,15 +807,58 @@ fn safe_version(value: &str) -> bool {
         })
 }
 
+pub fn is_full_php_version(value: &str) -> bool {
+    !value.contains(['-', '+']) && safe_version(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn client_directory_matches_the_desktop_for_nested_and_flat_launchers() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("menv-client-layout-{suffix}"));
+        let bin = root.join("bin");
+        let legacy_bin = root.join(r"legacy\bin");
+        let incomplete_bin = root.join(r"incomplete\bin");
+        for directory in [&bin, &legacy_bin, &incomplete_bin] {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join("cxszn-menv.exe"), b"console fixture").unwrap();
+        }
+        for directory in [&root, &bin, &legacy_bin] {
+            fs::write(directory.join("MEnv.exe"), b"desktop fixture").unwrap();
+        }
+        fs::write(root.join("cxszn-menv.exe"), b"flat console fixture").unwrap();
+
+        let nested = client_directory_for(&bin.join("cxszn-menv.exe"));
+        let flat = client_directory_for(&root.join("cxszn-menv.exe"));
+        let legacy = client_directory_for(&legacy_bin.join("cxszn-menv.exe"));
+        let gui_in_bin = client_directory_for(&bin.join("MEnv.exe"));
+        let incomplete = client_directory_for(&incomplete_bin.join("cxszn-menv.exe"));
+        let root =
+            PathBuf::from(normalize_client_windows_path(&root.canonicalize().unwrap()).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(nested.unwrap(), root);
+        assert_eq!(flat.unwrap(), root);
+        assert_eq!(legacy.unwrap(), root.join(r"legacy\bin"));
+        assert_eq!(gui_in_bin.unwrap(), root.join("bin"));
+        assert!(incomplete.is_err());
+    }
 
     #[test]
     fn embedded_catalog_lists_multiple_php_versions() {
         let catalog = embedded_php_catalog().expect("embedded catalog");
         let entries = list_php_artifacts(&catalog).expect("list catalog");
-        assert_eq!(entries.len(), 7);
+        assert!(entries.iter().any(|entry| entry.version == "8.6.1"));
         assert!(entries.iter().any(|entry| entry.version == "8.2.34"));
         assert!(entries.iter().any(|entry| entry.version == "8.5.11"));
         assert!(entries
@@ -698,13 +883,42 @@ mod tests {
         .expect("download plan");
         assert_eq!(
             spec.url,
-            "https://downloads.php.net/~windows/releases/php-8.4.26-nts-Win32-vs17-x64.zip"
+            "https://downloads.php.net/~windows/releases/archives/php-8.4.26-nts-Win32-vs17-x64.zip"
         );
         assert!(spec
             .managed_directory
             .to_string_lossy()
             .ends_with(r"versions\php\8.4.26\x86_64"));
         assert!(!spec.managed_directory.exists());
+    }
+
+    #[test]
+    fn client_install_directories_use_the_full_version_and_leave_journals_in_user_data() {
+        let catalog = embedded_php_catalog().unwrap();
+        let spec = create_client_php_install_spec(
+            &catalog,
+            "php-8.6.1-nts-x64",
+            Path::new(r"C:\Data\MEnv"),
+            Path::new(r"\\?\R:\Tools\MEnv"),
+        )
+        .unwrap();
+        assert_eq!(
+            spec.managed_directory,
+            Path::new(r"R:\Tools\MEnv\env\php\8.6.1")
+        );
+        assert_eq!(spec.staging_root, Path::new(r"R:\Tools\MEnv\env\staging"));
+        assert_eq!(spec.entrypoint, "php.exe");
+        assert_eq!(
+            spec.journal_path.unwrap(),
+            Path::new(r"C:\Data\MEnv\operations\php\8.6.1\install.jsonl")
+        );
+        assert!(create_client_php_install_spec(
+            &catalog,
+            "php-8.6.1-nts-x64",
+            Path::new(r"C:\Data\MEnv"),
+            Path::new(r"\\?\UNC\server\share\MEnv"),
+        )
+        .is_err());
     }
 
     #[test]

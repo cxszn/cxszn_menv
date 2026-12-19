@@ -1,0 +1,265 @@
+{
+  "valid": {
+    "planId": "00000000-0000-4000-8000-000000000003",
+    "planHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "snapshotHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "requiresConfirmation": true,
+    "createdAtEpochSeconds": 101,
+    "expiresAtEpochSeconds": 401,
+    "request": { "action": "set-default", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-1", "actor": "desktop-ui" },
+    "phpCommands": {
+      "command": "php83", "replacedRuntimeId": null, "previousDefaultId": "php-85", "defaultId": "php-83",
+      "bindings": { "php": "php-83", "php83": "php-83", "php85": "php-85" },
+      "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "variants": [
+    { "name": "read old configuration plan", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-2", "actor": "desktop-ui" },
+      "iniSave": { "targetPath": "C:\\MEnv\\php-ini\\C\\PHP83\\php.exe\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } },
+    { "name": "save installation configuration with legacy source", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-ini-move", "actor": "desktop-ui" },
+      "iniSave": {
+        "targetPath": "C:\\MEnv\\env\\php\\8.3.38\\php.ini",
+        "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "legacy": { "path": "C:\\MEnv\\php-ini\\C\\MEnv\\env\\php\\8.3.38\\php.exe\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+      }
+    } },
+    { "name": "save external installation configuration with current backup source", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-ini-external", "actor": "desktop-ui" },
+      "backupSource": { "path": "D:\\PHP83\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "iniSave": { "targetPath": "D:\\PHP83\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "external": true }
+    } },
+    { "name": "create project configuration from bound template", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-project-ini", "actor": "desktop-ui" },
+      "iniSave": {
+        "targetPath": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" },
+        "template": { "path": "D:\\PHP83\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      }
+    } },
+    { "name": "create external installation configuration from bound template", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-template-ini", "actor": "desktop-ui" },
+      "iniSave": {
+        "targetPath": "D:\\PHP83\\php.ini", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "external": true,
+        "template": { "path": "D:\\PHP83\\php.ini-production", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      }
+    } },
+    { "name": "edit existing project configuration", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-project-edit", "actor": "desktop-ui" },
+      "backupSource": { "path": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "iniSave": {
+        "targetPath": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" }
+      }
+    } },
+    { "name": "disable default, retain an alias", "set": {
+      "request": { "action": "disable", "family": "php", "runtimeId": "php-85", "targetRuntimeId": null, "idempotencyKey": "sample-3", "actor": "desktop-ui" },
+      "phpCommands": { "command": "php85", "previousDefaultId": "php-85", "defaultId": null, "replacedRuntimeId": null, "bindings": { "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+    } },
+    { "name": "install with planned directory", "remove": ["phpCommands"], "set": {
+      "request": { "action": "install", "family": "php", "runtimeId": null, "targetRuntimeId": null, "idempotencyKey": "sample-4", "actor": "desktop-ui" },
+      "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.5.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "" }
+    } },
+    { "name": "migrate enabled PHP", "set": {
+      "request": { "action": "migrate", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-5", "actor": "desktop-ui" },
+      "phpCommands": { "command": "php83", "previousDefaultId": "php-83", "defaultId": "php-83", "replacedRuntimeId": null, "bindings": { "php": "php-83", "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+      "phpFiles": { "installDirectory": "C:\\MEnv\\data\\versions\\php\\8.3.0\\x86_64", "destinationDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" }
+    } },
+    { "name": "uninstall disabled PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "uninstall", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-6", "actor": "desktop-ui" },
+      "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": "C:\\MEnv\\data\\php-ini\\C\\MEnv\\client\\env\\php\\8.3.0\\php.exe\\php.ini", "backupPaths": ["C:\\MEnv\\data\\backups\\php-ini\\sample.php.ini.bak"], "journalPath": "C:\\MEnv\\data\\operations\\php\\8.3.0\\install.jsonl", "sourceIdentity": "fixture-source", "processes": [] }
+    } },
+    { "name": "uninstall running PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "uninstall", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-6", "actor": "desktop-ui" },
+      "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": "C:\\MEnv\\data\\php-ini\\C\\MEnv\\client\\env\\php\\8.3.0\\php.exe\\php.ini", "backupPaths": ["C:\\MEnv\\data\\backups\\php-ini\\sample.php.ini.bak"], "journalPath": "C:\\MEnv\\data\\operations\\php\\8.3.0\\install.jsonl", "sourceIdentity": "fixture-source", "processes": [{ "pid": 42, "executable": "php.exe", "createdAt": "134500000000000000" }] }
+    } },
+    { "name": "unregister manual PHP", "set": {
+      "request": { "action": "uninstall", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-9", "actor": "desktop-ui" },
+      "phpCommands": { "command": "php83", "previousDefaultId": "php-manual", "defaultId": null, "replacedRuntimeId": null, "bindings": { "php85": "php-85" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [], "manualRemoval": "unregister" }
+    } },
+    { "name": "delete a manual PHP directory with a running process", "remove": ["phpCommands"], "set": {
+      "request": { "action": "uninstall", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-10", "actor": "desktop-ui" },
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [{ "pid": 42, "executable": "php.exe", "createdAt": "134500000000000000" }], "manualRemoval": "delete-directory" }
+    } },
+    { "name": "upgrade disabled PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "upgrade", "family": "php", "runtimeId": "php-8.3.0", "targetRuntimeId": null, "idempotencyKey": "sample-7", "actor": "desktop-ui" },
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.1\\php.exe", "targetExists": false, "configSource": "C:\\MEnv\\php-ini\\php.ini", "configIdentity": "fixture-config", "extensions": ["curl"], "externalExtensions": ["xdebug"] }
+    } },
+    { "name": "rollback enabled PHP", "set": {
+      "request": { "action": "rollback", "family": "php", "runtimeId": "php-8.3.1", "targetRuntimeId": "php-8.3.0", "idempotencyKey": "sample-8", "actor": "desktop-ui" },
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "save PHP site", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-site", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-11", "actor": "desktop-ui" },
+      "phpSite": {
+        "site": { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false },
+        "serverId": null,
+        "allowDuplicate": false
+      }
+    } },
+    { "name": "save PHP project", "remove": ["phpCommands"], "set": {
+      "request": { "action": "save-site", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-14", "actor": "desktop-ui" },
+      "phpSite": {
+        "site": { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo\\public", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false,
+          "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "version", "iniPath": null } },
+        "serverId": null,
+        "allowDuplicate": false
+      }
+    } },
+    { "name": "remove PHP site", "remove": ["phpCommands"], "set": {
+      "request": { "action": "remove-site", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-12", "actor": "desktop-ui" },
+      "phpSite": {
+        "site": { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false },
+        "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac",
+        "allowDuplicate": false
+      }
+    } }
+  ],
+  "invalid": [
+    { "name": "no preview", "remove": "phpCommands" },
+    { "name": "arbitrary executable", "set": { "phpCommands": { "command": "php83", "previousDefaultId": null, "replacedRuntimeId": null, "defaultId": "php-83", "bindings": { "cmd": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } } },
+    { "name": "save without content binding", "remove": "phpCommands", "set": { "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-2", "actor": "desktop-ui" } } },
+    { "name": "ini plaintext", "set": { "content": "sample" } },
+    { "name": "project plan requires a file binding", "variant": "edit existing project configuration", "remove": "backupSource" },
+    { "name": "template and backup cannot coexist", "variant": "create project configuration from bound template", "set": {
+      "backupSource": { "path": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } },
+    { "name": "project plan cannot target the public directory", "variant": "edit existing project configuration", "set": {
+      "iniSave": {
+        "targetPath": "C:\\Sites\\demo\\public\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" }
+      }
+    } },
+    { "name": "template plan binding cannot contain plaintext", "variant": "create project configuration from bound template", "set": {
+      "iniSave": {
+        "targetPath": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" },
+        "template": { "path": "D:\\PHP83\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content": "memory_limit = 128M" }
+      }
+    } },
+    { "name": "external false is omitted in a serialized plan", "variant": "save external installation configuration with current backup source", "set": {
+      "iniSave": { "targetPath": "D:\\PHP83\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "external": false }
+    } },
+    { "name": "save binding cannot contain configuration text", "variant": "save installation configuration with legacy source", "set": {
+      "iniSave": { "targetPath": "C:\\MEnv\\env\\php\\8.3.38\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "content": "memory_limit = 128M" }
+    } },
+    { "name": "legacy binding cannot contain configuration text", "variant": "save installation configuration with legacy source", "set": {
+      "iniSave": {
+        "targetPath": "C:\\MEnv\\env\\php\\8.3.38\\php.ini",
+        "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "legacy": { "path": "C:\\MEnv\\php-ini\\C\\MEnv\\env\\php\\8.3.38\\php.exe\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "content": "memory_limit = 128M" }
+      }
+    } },
+    { "name": "install without directory binding", "variant": "install with planned directory", "remove": "phpFiles" },
+    { "name": "install with a runtime id", "variant": "install with planned directory", "set": { "request": { "action": "install", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-4", "actor": "desktop-ui" } } },
+    { "name": "install with a source identity", "variant": "install with planned directory", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.5.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" } } },
+    { "name": "migration without a destination", "variant": "migrate enabled PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\data\\versions\\php\\8.3.0\\x86_64", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" } } },
+    { "name": "migration with a separate ini backup binding", "variant": "migrate enabled PHP", "set": { "backupSource": { "path": "C:\\MEnv\\php-ini\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" } } },
+    { "name": "uninstall without process preview", "variant": "uninstall disabled PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" } } },
+    { "name": "arbitrary process name", "variant": "uninstall running PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [{ "pid": 42, "executable": "other.exe", "createdAt": "134500000000000000" }] } } },
+    { "name": "pid without creation time", "variant": "uninstall running PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [{ "pid": 42, "executable": "php.exe" }] } } },
+    { "name": "migration cannot stop processes", "variant": "migrate enabled PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\data\\versions\\php\\8.3.0\\x86_64", "destinationDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [] } } },
+    { "name": "uninstall for a non-PHP family", "variant": "uninstall disabled PHP", "set": { "request": { "action": "uninstall", "family": "node", "runtimeId": "node-24", "targetRuntimeId": null, "idempotencyKey": "sample-6", "actor": "desktop-ui" } } },
+    { "name": "uninstall without a source identity", "variant": "uninstall disabled PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "", "processes": [] } } },
+    { "name": "uninstall omits an optional path instead of setting null", "variant": "uninstall disabled PHP", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [] } } },
+    { "name": "file payload in a command-only plan", "set": { "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.5.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "" } } },
+    { "name": "unregister with a process to stop", "variant": "unregister manual PHP", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [{ "pid": 42, "executable": "php.exe", "createdAt": "134500000000000000" }], "manualRemoval": "unregister" }
+    } },
+    { "name": "manual deletion without confirmation", "variant": "delete a manual PHP directory with a running process", "set": { "requiresConfirmation": false } },
+    { "name": "manual deletion with an install journal", "variant": "delete a manual PHP directory with a running process", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": "D:\\PHP\\install.jsonl", "sourceIdentity": "fixture-source", "processes": [], "manualRemoval": "delete-directory" }
+    } },
+    { "name": "manual deletion with a destination directory", "variant": "delete a manual PHP directory with a running process", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": "D:\\PHP\\elsewhere", "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [], "manualRemoval": "delete-directory" }
+    } },
+    { "name": "manual deletion without a process preview", "variant": "delete a manual PHP directory with a running process", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "manualRemoval": "delete-directory" }
+    } },
+    { "name": "unregister without a source identity", "variant": "unregister manual PHP", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "", "processes": [], "manualRemoval": "unregister" }
+    } },
+    { "name": "unknown manual removal mode", "variant": "unregister manual PHP", "set": {
+      "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [], "manualRemoval": "delete" }
+    } },
+    { "name": "install with manual removal mode", "variant": "install with planned directory", "set": {
+      "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.5.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "", "manualRemoval": "unregister" }
+    } },
+    { "name": "upgrade without preview", "variant": "upgrade disabled PHP", "remove": "phpUpgrade" },
+    { "name": "rollback without preview", "variant": "rollback enabled PHP", "remove": "phpUpgrade" },
+    { "name": "upgrade for a non-PHP family", "variant": "upgrade disabled PHP", "set": {
+      "request": { "action": "upgrade", "family": "node", "runtimeId": "node-24", "targetRuntimeId": null, "idempotencyKey": "sample-7", "actor": "desktop-ui" }
+    } },
+    { "name": "upgrade without a source runtime", "variant": "upgrade disabled PHP", "set": {
+      "request": { "action": "upgrade", "family": "php", "runtimeId": "", "targetRuntimeId": null, "idempotencyKey": "sample-7", "actor": "desktop-ui" }
+    } },
+    { "name": "upgrade with a target runtime id", "variant": "upgrade disabled PHP", "set": {
+      "request": { "action": "upgrade", "family": "php", "runtimeId": "php-8.3.0", "targetRuntimeId": "php-8.3.1", "idempotencyKey": "sample-7", "actor": "desktop-ui" }
+    } },
+    { "name": "rollback without a target runtime id", "variant": "rollback enabled PHP", "set": {
+      "request": { "action": "rollback", "family": "php", "runtimeId": "php-8.3.1", "targetRuntimeId": null, "idempotencyKey": "sample-8", "actor": "desktop-ui" }
+    } },
+    { "name": "upgrade without an artifact id", "variant": "upgrade disabled PHP", "set": {
+      "phpUpgrade": { "artifactId": "", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "rollback with an artifact id", "variant": "rollback enabled PHP", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.0-nts-x64", "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "rollback to a missing target", "variant": "rollback enabled PHP", "set": {
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "upgrade with a prerelease version", "variant": "upgrade disabled PHP", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1RC1", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "rollback with a version ending with a line break", "variant": "rollback enabled PHP", "set": {
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1\n", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "upgrade without a configuration identity", "variant": "upgrade disabled PHP", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "rollback omits a nullable field", "variant": "rollback enabled PHP", "set": {
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "preview in a command-only plan", "set": {
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "upgrade with a separate ini save binding", "variant": "upgrade disabled PHP", "set": {
+      "iniSave": { "targetPath": "C:\\MEnv\\php-ini\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } },
+    { "name": "upgrade with a separate ini backup binding", "variant": "upgrade disabled PHP", "set": {
+      "backupSource": { "path": "C:\\MEnv\\php-ini\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } },
+    { "name": "rollback with file operation preview", "variant": "rollback enabled PHP", "set": {
+      "phpFiles": { "installDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" }
+    } },
+    { "name": "save site without site binding", "variant": "save PHP site", "remove": "phpSite" },
+    { "name": "save project without custom ini path", "variant": "save PHP project", "set": {
+      "phpSite": {
+        "site": { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo\\public", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false,
+          "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "custom", "iniPath": null } },
+        "serverId": null,
+        "allowDuplicate": false
+      }
+    } },
+    { "name": "remove site without confirmation", "variant": "remove PHP site", "set": { "requiresConfirmation": false } },
+    { "name": "save site without runtime", "variant": "save PHP site", "set": {
+      "request": { "action": "save-site", "family": "php", "runtimeId": "", "targetRuntimeId": null, "idempotencyKey": "sample-11", "actor": "desktop-ui" }
+    } },
+    { "name": "remove site for non-PHP runtime", "variant": "remove PHP site", "set": {
+      "request": { "action": "remove-site", "family": "node", "runtimeId": "node-24", "targetRuntimeId": null, "idempotencyKey": "sample-12", "actor": "desktop-ui" }
+    } },
+    { "name": "remove site with a second runtime", "variant": "remove PHP site", "set": {
+      "request": { "action": "remove-site", "family": "php", "runtimeId": "php-83", "targetRuntimeId": "php-85", "idempotencyKey": "sample-12", "actor": "desktop-ui" }
+    } },
+    { "name": "remove site with ini backup payload", "variant": "remove PHP site", "set": {
+      "backupSource": { "path": "C:\\MEnv\\php-ini\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } },
+    { "name": "site payload in an ini plan", "variant": "save PHP site", "set": {
+      "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-11", "actor": "desktop-ui" },
+      "iniSave": { "targetPath": "C:\\MEnv\\php-ini\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } }
+  ]
+}

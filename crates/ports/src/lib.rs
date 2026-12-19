@@ -3,7 +3,10 @@
 //! Implementations live in platform-specific crates.  Keeping these traits
 //! free from Tauri and Windows types lets CLI, MCP, and desktop share behavior.
 
-use cxszn_menv_domain::{EnvironmentSnapshot, RuntimeFamily, RuntimeId, RuntimeRecord};
+use cxszn_menv_domain::{
+    EnvironmentSnapshot, PhpFileChange, PhpIniProject, PhpUpgradeBinding, RuntimeFamily, RuntimeId,
+    RuntimeRecord,
+};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -36,10 +39,24 @@ pub enum PortError {
     InvalidPath(String),
     #[error("runtime executable did not respond in time")]
     ProbeTimeout,
+    #[error("该版本出现新的 PHP 进程，请重新确认卸载范围。")]
+    PhpProcessesChanged,
+    #[error("端口 {0} 已被占用，请更换端口。")]
+    PhpServerPortInUse(u16),
+    #[error("同一 PHP 和网站根目录已在运行：{label}。请打开已有网站或选择另开端口。")]
+    PhpSiteAlreadyRunning { server_id: String, label: String },
+    #[error("网站记录不存在，请刷新网站列表。")]
+    PhpSiteNotFound,
+    #[error("网站绑定的 PHP 不可用或版本已变更，请在环境管理中重新扫描，再编辑网站选择 PHP。")]
+    PhpSiteBindingUnavailable,
+    #[error("该本地服务已停止，请重新启动。")]
+    PhpServerNotRunning,
     #[error("platform operation failed: {0}")]
     Platform(String),
     #[error("backup was not completed; a file was retained for recovery at {backup_path}")]
     BackupRecoveryRequired { backup_path: String },
+    #[error("php.ini was not fully saved; check the retained file at {path}")]
+    IniRecoveryRequired { path: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +69,14 @@ pub struct IniBackupArtifact {
 /// the artifact; errors after creation retain it rather than deleting by name.
 /// Source files and pre-existing backup files must never be overwritten.
 pub trait PhpIniBackupStore: Send + Sync {
+    fn source_path(
+        &self,
+        _executable: &Path,
+        detected: Option<&str>,
+    ) -> Result<Option<PathBuf>, PortError> {
+        Ok(detected.map(PathBuf::from))
+    }
+
     fn read_source(&self, path: &Path) -> Result<Vec<u8>, PortError>;
     fn create_backup(
         &self,
@@ -59,6 +84,84 @@ pub trait PhpIniBackupStore: Send + Sync {
         contents: &[u8],
     ) -> Result<IniBackupArtifact, PortError>;
     fn get_backup(&self, backup_id: &str) -> Result<IniBackupArtifact, PortError>;
+}
+
+pub trait PhpIniStore: PhpIniBackupStore {
+    fn project(&self) -> Option<&PhpIniProject> {
+        None
+    }
+    /// Return the reviewed source path and the initialized text that would be published.
+    fn template(&self, _executable: &Path) -> Result<Option<(PathBuf, String)>, PortError> {
+        Ok(None)
+    }
+    fn target_path(&self, executable: &Path) -> Result<PathBuf, PortError>;
+    fn legacy_path(&self, _executable: &Path) -> Result<Option<PathBuf>, PortError> {
+        Ok(None)
+    }
+    /// Preserve the reviewed legacy file under a new name, without replacing another backup.
+    fn retire_legacy(
+        &self,
+        _executable: &Path,
+        _plan_id: &str,
+        _expected: &[u8],
+    ) -> Result<(), PortError> {
+        Err(PortError::UnsupportedPlatform)
+    }
+    fn exists(&self, path: &Path) -> Result<bool, PortError>;
+    fn extensions(&self, directory: &Path) -> Result<Vec<String>, PortError>;
+    fn publish(
+        &self,
+        executable: &Path,
+        plan_id: &str,
+        expected: Option<&[u8]>,
+        content: &[u8],
+    ) -> Result<(), PortError>;
+}
+
+pub trait PhpUpgradeStore: Send + Sync {
+    fn has_install_journal(&self, _runtime: &RuntimeRecord) -> Result<bool, PortError> {
+        Ok(false)
+    }
+    fn inspect(
+        &self,
+        source: &RuntimeRecord,
+        artifact_id: Option<&str>,
+        target: Option<&RuntimeRecord>,
+    ) -> Result<PhpUpgradeBinding, PortError>;
+    fn apply(
+        &self,
+        source: &RuntimeRecord,
+        target: Option<&RuntimeRecord>,
+        binding: &PhpUpgradeBinding,
+        plan_id: &str,
+        commit: &mut dyn FnMut(RuntimeRecord) -> Result<(), PortError>,
+    ) -> Result<(), PortError>;
+}
+
+/// Only the platform adapter can resolve the two supported managed PHP layouts.
+pub trait PhpFileStore: Send + Sync {
+    fn inspect_manual(
+        &self,
+        executable: &Path,
+        version: &str,
+        removal: cxszn_menv_domain::ManualPhpRemoval,
+        backup_ids: &[String],
+    ) -> Result<PhpFileChange, PortError>;
+
+    fn inspect(
+        &self,
+        executable: &Path,
+        version: &str,
+        migrate: bool,
+        backup_ids: &[String],
+    ) -> Result<PhpFileChange, PortError>;
+    fn apply(
+        &self,
+        change: &PhpFileChange,
+        plan_id: &str,
+        commit: &mut dyn FnMut() -> Result<(), PortError>,
+    ) -> Result<(), PortError>;
+    fn finish(&self, change: &PhpFileChange, plan_id: &str) -> Result<(), PortError>;
 }
 
 /// Discovers runtimes without mutating PATH or taking ownership of them.
@@ -112,6 +215,18 @@ pub trait UserPathStore: Send + Sync {
     fn apply_lease(&self, lease: &PathLease) -> Result<(), PortError>;
 
     fn remove_lease(&self, lease: &PathLease) -> Result<(), PortError>;
+
+    /// Keep rollback files until the caller commits the verified PATH and environment.
+    fn sync_php_commands(
+        &self,
+        _shim_directory: &Path,
+        _before: &std::collections::BTreeMap<String, PathBuf>,
+        _after: &std::collections::BTreeMap<String, PathBuf>,
+        _migration_plan: Option<&str>,
+        _commit: &mut dyn FnMut(Vec<String>) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        Err(PortError::UnsupportedPlatform)
+    }
 }
 
 /// Process probing is explicit and bounded. Shell command strings are not part

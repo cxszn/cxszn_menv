@@ -17,13 +17,99 @@
       "additionalProperties": false,
       "required": ["action", "family", "runtimeId", "targetRuntimeId", "idempotencyKey", "actor"],
       "properties": {
-        "action": { "enum": ["register", "install", "enable", "disable", "switch", "backup-ini"] },
+        "action": { "enum": ["register", "install", "migrate", "uninstall", "enable", "disable", "switch", "set-default", "backup-ini", "save-ini", "upgrade", "rollback", "save-site", "remove-site"] },
         "family": { "enum": ["php", "node", "mysql", "python"] },
         "runtimeId": { "type": ["string", "null"] },
         "targetRuntimeId": { "type": ["string", "null"] },
         "idempotencyKey": { "type": "string", "minLength": 1 },
         "actor": { "type": "string", "minLength": 1 }
       }
+    },
+    "phpCommands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "previousDefaultId", "defaultId", "replacedRuntimeId", "bindings", "pathHash"],
+      "properties": {
+        "command": { "type": "string", "pattern": "^php[0-9]{2}$" },
+        "previousDefaultId": { "type": ["string", "null"] },
+        "defaultId": { "type": ["string", "null"] },
+        "replacedRuntimeId": { "type": ["string", "null"] },
+        "bindings": { "type": "object", "propertyNames": { "pattern": "^php([0-9]{2})?$" }, "additionalProperties": { "type": "string", "minLength": 1 } },
+        "pathHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "phpUpgrade": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactId", "sourceVersion", "targetVersion", "targetExecutable", "targetExists", "configSource", "configIdentity", "extensions", "externalExtensions"],
+      "properties": {
+        "artifactId": { "type": ["string", "null"], "minLength": 1 },
+        "sourceVersion": { "$ref": "#/$defs/phpVersion" },
+        "targetVersion": { "$ref": "#/$defs/phpVersion" },
+        "targetExecutable": { "type": "string" },
+        "targetExists": { "type": "boolean" },
+        "configSource": { "type": ["string", "null"] },
+        "configIdentity": { "type": "string", "minLength": 1 },
+        "extensions": { "type": "array", "items": { "type": "string" } },
+        "externalExtensions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "phpFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["installDirectory", "destinationDirectory", "iniPath", "backupPaths", "journalPath", "sourceIdentity"],
+      "properties": {
+        "installDirectory": { "type": "string", "minLength": 1 },
+        "destinationDirectory": { "type": ["string", "null"] },
+        "iniPath": { "type": ["string", "null"] },
+        "backupPaths": { "type": "array", "items": { "type": "string" } },
+        "journalPath": { "type": ["string", "null"] },
+        "sourceIdentity": { "type": "string" },
+        "manualRemoval": { "enum": ["unregister", "delete-directory"], "description": "Manual removal mode. Omit for managed uninstallation." },
+        "processes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pid", "executable", "createdAt"],
+            "properties": {
+              "pid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+              "executable": { "enum": ["php.exe", "php-cgi.exe", "php-win.exe", "phpdbg.exe"] },
+              "createdAt": { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            }
+          }
+        }
+      }
+    },
+    "iniSave": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetPath", "contentSha256"],
+      "properties": {
+        "targetPath": {
+          "$ref": "#/$defs/localWindowsPath",
+          "pattern": "[\\\\/][Pp][Hh][Pp]\\.[Ii][Nn][Ii](?![\\s\\S])",
+          "description": "The native host derives the installation or project target. Legacy targets in the former configuration store remain readable."
+        },
+        "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "external": { "const": true, "description": "Present when the selected PHP installation is managed externally." },
+        "legacy": { "$ref": "#/properties/backupSource", "description": "The former configuration file and its digest, bound for migration." },
+        "project": { "$ref": "#/$defs/iniProject" },
+        "template": {
+          "$ref": "#/properties/backupSource",
+          "properties": { "path": { "$ref": "#/$defs/localWindowsPath" } }
+        }
+      },
+      "allOf": [{
+        "if": { "required": ["project"] },
+        "then": {
+          "properties": { "targetPath": { "$ref": "#/$defs/projectIniPath" } },
+          "not": { "anyOf": [{ "required": ["external"] }, { "required": ["legacy"] }] }
+        }
+      }, {
+        "not": { "required": ["template", "legacy"] }
+      }]
     },
     "backupSource": {
       "type": "object",
@@ -33,10 +119,195 @@
         "path": { "type": "string", "minLength": 3 },
         "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
       }
+    },
+    "phpSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["site", "serverId", "allowDuplicate"],
+      "properties": {
+        "site": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "runtimeId", "executablePath", "version", "name", "docroot", "port", "createdAt", "updatedAt", "bindingRemoved"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![\\s\\S])" },
+            "runtimeId": { "type": "string", "minLength": 1 },
+            "executablePath": { "type": "string", "minLength": 1 },
+            "version": { "type": "string", "minLength": 1 },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "\\S",
+              "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+            },
+            "docroot": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "createdAt": { "type": "string" },
+            "updatedAt": { "type": "string" },
+            "bindingRemoved": { "type": "boolean" },
+            "project": { "$ref": "#/$defs/siteProject" }
+          }
+        },
+        "serverId": { "type": ["string", "null"], "minLength": 1 },
+        "allowDuplicate": { "type": "boolean" }
+      }
+    }
+  },
+  "$defs": {
+    "phpVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])" },
+    "localWindowsPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z]:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+      "not": { "pattern": "[ .](?:[\\\\/]|$)" }
+    },
+    "siteIniPath": {
+      "$ref": "#/$defs/localWindowsPath",
+      "pattern": "\\.[Ii][Nn][Ii](?![\\s\\S])"
+    },
+    "siteRunDirectory": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:/[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+      "not": { "pattern": "[ .](?:/|$)", "not": { "const": "." } }
+    },
+    "projectIniPath": {
+      "$ref": "#/$defs/localWindowsPath",
+      "pattern": "[\\\\/]\\.cxszn_menv[\\\\/]php\\.ini(?![\\s\\S])"
+    },
+    "iniProject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectRoot", "runDirectory"],
+      "properties": {
+        "projectRoot": { "$ref": "#/$defs/localWindowsPath" },
+        "runDirectory": {
+          "type": "string",
+          "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+          "not": { "pattern": "(?:^|[\\\\/])\\.|[ .](?:[\\\\/]|$)" }
+        }
+      }
+    },
+    "siteFramework": { "enum": ["laravel", "thinkphp", "symfony", "yii2", "codeigniter", "wordpress", "php", "custom"] },
+    "siteServerMode": { "enum": ["auto", "php", "laravel"] },
+    "siteIniMode": { "enum": ["version", "minimal", "custom"] },
+    "siteProject": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["projectRoot", "runDirectory", "framework", "serverMode", "iniMode", "iniPath"],
+      "properties": {
+        "projectRoot": { "$ref": "#/$defs/localWindowsPath" },
+        "runDirectory": { "$ref": "#/$defs/siteRunDirectory" },
+        "framework": { "$ref": "#/$defs/siteFramework" },
+        "serverMode": { "$ref": "#/$defs/siteServerMode" },
+        "iniMode": { "$ref": "#/$defs/siteIniMode" },
+        "iniPath": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "iniMode": { "const": "custom" } } },
+      "then": { "properties": { "iniPath": { "$ref": "#/$defs/siteIniPath" } } },
+      "else": { "properties": { "iniPath": { "type": "null" } } }
     }
   },
   "allOf": [{
     "if": { "properties": { "request": { "properties": { "action": { "const": "backup-ini" } }, "required": ["action"] } } },
     "then": { "required": ["backupSource"], "properties": { "request": { "properties": { "family": { "const": "php" }, "runtimeId": { "type": "string", "minLength": 1 }, "targetRuntimeId": { "type": "null" } } } } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["enable", "disable", "switch", "set-default"] } } } } },
+    "then": { "required": ["phpCommands"], "properties": { "request": { "properties": { "family": { "const": "php" }, "runtimeId": { "type": "string", "minLength": 1 } } } } },
+    "else": { "anyOf": [
+      { "not": { "required": ["phpCommands"] } },
+      { "properties": { "request": { "properties": { "action": { "enum": ["migrate", "uninstall", "upgrade", "rollback"] } } } } }
+    ] }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "save-ini" } } } } },
+    "then": {
+      "required": ["iniSave"],
+      "properties": {
+        "request": { "properties": { "family": { "const": "php" }, "runtimeId": { "type": "string", "minLength": 1 }, "targetRuntimeId": { "type": "null" } } },
+        "backupSource": { "description": "Binds an existing configuration at the selected installation or project target." }
+      }
+    },
+    "else": { "not": { "required": ["iniSave"] } }
+  }, {
+    "if": { "required": ["iniSave"], "properties": { "iniSave": { "required": ["template"] } } },
+    "then": { "not": { "required": ["backupSource"] } }
+  }, {
+    "if": { "required": ["iniSave"], "properties": { "iniSave": { "required": ["project"] } } },
+    "then": {
+      "anyOf": [{ "required": ["backupSource"] }, { "properties": { "iniSave": { "required": ["template"] } } }],
+      "properties": { "backupSource": { "properties": { "path": { "$ref": "#/$defs/projectIniPath" } } } }
+    }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["save-site", "remove-site"] } } } } },
+    "then": {
+      "required": ["phpSite"],
+      "not": { "required": ["backupSource"] },
+      "properties": {
+        "requiresConfirmation": { "const": true },
+        "request": { "properties": { "family": { "const": "php" }, "runtimeId": { "type": "string", "minLength": 1 } } }
+      }
+    },
+    "else": { "not": { "required": ["phpSite"] } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["switch", "rollback"] } } } } },
+    "then": { "properties": { "request": { "properties": { "targetRuntimeId": { "type": "string", "minLength": 1 } } } } },
+    "else": { "properties": { "request": { "properties": { "targetRuntimeId": { "type": "null" } } } } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["upgrade", "rollback"] } } } } },
+    "then": {
+      "required": ["phpUpgrade"],
+      "not": { "required": ["backupSource"] },
+      "properties": { "request": { "properties": { "family": { "const": "php" }, "runtimeId": { "type": "string", "minLength": 1 } } } }
+    },
+    "else": { "not": { "required": ["phpUpgrade"] } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "upgrade" } } } } },
+    "then": { "properties": { "phpUpgrade": { "properties": { "artifactId": { "type": "string" } } } } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "rollback" } } } } },
+    "then": { "properties": { "phpUpgrade": { "properties": { "artifactId": { "type": "null" }, "targetExists": { "const": true } } } } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["install", "migrate", "uninstall"] } } } } },
+    "then": {
+      "required": ["phpFiles"],
+      "not": { "required": ["backupSource"] },
+      "properties": { "request": { "properties": { "family": { "const": "php" } } } }
+    },
+    "else": { "not": { "required": ["phpFiles"] } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "install" } } } } },
+    "then": { "properties": {
+      "request": { "properties": { "runtimeId": { "type": "null" } } },
+      "phpFiles": { "properties": {
+        "iniPath": { "type": "null" },
+        "backupPaths": { "maxItems": 0 },
+        "journalPath": { "type": "null" },
+        "sourceIdentity": { "const": "" }
+      } }
+    } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "enum": ["migrate", "uninstall"] } } } } },
+    "then": { "properties": {
+      "request": { "properties": { "runtimeId": { "type": "string", "minLength": 1 } } },
+      "phpFiles": { "properties": { "sourceIdentity": { "minLength": 1 } } }
+    } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "migrate" } } } } },
+    "then": { "properties": { "phpFiles": { "properties": { "destinationDirectory": { "type": "string", "minLength": 1 } } } } },
+    "else": { "properties": { "phpFiles": { "properties": { "destinationDirectory": { "type": "null" } } } } }
+  }, {
+    "if": { "properties": { "request": { "properties": { "action": { "const": "uninstall" } } } } },
+    "then": { "properties": { "phpFiles": { "required": ["processes"] } } },
+    "else": { "properties": { "phpFiles": { "not": { "required": ["processes"] } } } }
+  }, {
+    "if": { "required": ["phpFiles"], "properties": { "phpFiles": { "required": ["manualRemoval"] } } },
+    "then": { "properties": {
+      "requiresConfirmation": { "const": true },
+      "request": { "properties": { "action": { "const": "uninstall" } } },
+      "phpFiles": {
+        "properties": { "journalPath": { "type": "null" } },
+        "if": { "properties": { "manualRemoval": { "const": "unregister" } } },
+        "then": { "properties": { "processes": { "maxItems": 0 } } }
+      }
+    } }
   }]
 }

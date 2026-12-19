@@ -141,6 +141,36 @@ pub struct SqliteEnvironmentStore {
 
 #[cfg(windows)]
 impl SqliteEnvironmentStore {
+    // A CLI launch must not initialize or migrate the environment database.
+    pub(crate) fn recorded_managed_php(&self, executable: &Path) -> Result<bool, PortError> {
+        use cxszn_menv_domain::{Ownership, RuntimeFamily};
+        if !self.path.is_file() {
+            return Ok(false);
+        }
+        crate::php_ini::ensure_no_reparse(&self.path, false)?;
+        let connection =
+            Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| PortError::Platform(format!("读取旧 PHP 配置归属失败。{e}")))?;
+        let payload: Option<String> = connection
+            .query_row(
+                "SELECT payload FROM menv_environment_state WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| PortError::Platform(format!("读取旧 PHP 配置归属失败。{e}")))?;
+        let Some(payload) = payload else {
+            return Ok(false);
+        };
+        let state = parse_snapshot(&payload)
+            .map_err(|_| PortError::Platform("无法确认旧 PHP 配置的归属。".into()))?;
+        Ok(state.runtimes.iter().any(|runtime| {
+            runtime.family == RuntimeFamily::Php
+                && runtime.ownership == Ownership::Managed
+                && crate::shim::is_same_local_path(Path::new(&runtime.executable_path), executable)
+        }))
+    }
+
     pub fn new(path: impl Into<PathBuf>, legacy_path: Option<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -547,6 +577,8 @@ mod tests {
         let mut updated = legacy.clone();
         updated.updated_at = "sqlite".to_owned();
         updated.operations.push(cxszn_menv_domain::OperationRecord {
+            previous_runtime_id: None,
+            php_cleanup: None,
             operation_id: "sqlite-operation".to_owned(),
             plan_id: "sqlite-plan".to_owned(),
             plan_hash: None,

@@ -201,25 +201,18 @@ describe("MCP JSON-RPC server", () => {
     expect(service.calls).toContain("cancelOperation:op-1");
   });
 
-  it("rejects unsupported plan actions before invoking core", async () => {
+  it.each(["run_shell", "install", "set-default"])("rejects the %s action before invoking core", async (action) => {
     const service = testService();
     const server = createMcpServer({ service });
     const response = await server.handleLine(request("bad-plan", "tools/call", {
       name: "menv_plan_environment_change",
-      arguments: { action: "run_shell", runtime_id: "php-8.3" },
+      arguments: { action, runtime_id: "php-8.3" },
     }));
     const parsed = JSON.parse(response ?? "null");
 
     expect(parsed.result.isError).toBe(true);
     expect(parsed.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_PARAMS" } });
     expect(service.calls).not.toContain("planEnvironmentChange");
-
-    const installResponse = await server.handleLine(request("install-plan", "tools/call", {
-      name: "menv_plan_environment_change",
-      arguments: { action: "install", artifact_id: "php-8.3" },
-    }));
-    const install = JSON.parse(installResponse ?? "null");
-    expect(install.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_PARAMS" } });
   });
 
   it("maps register_path to the core runtime.add action and rejects unknown nested fields", async () => {

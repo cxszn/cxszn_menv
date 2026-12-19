@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { version as appVersion } from '../../package.json';
 
-defineProps<{ activeView: string }>();
+defineProps<{ activeView: string; runningSiteCount?: number; statusUnknown?: boolean }>();
 const emit = defineEmits<{ select: [view: string] }>();
 
 const navItems = [
   { id: 'overview', label: '总览', icon: '⌂' },
-  { id: 'runtimes', label: '运行时', icon: '◈' },
-  { id: 'terminal', label: '终端', icon: '>_' },
+  { id: 'runtimes', label: '环境管理', icon: '◈' },
+  { id: 'sites', label: '网站管理', icon: '◎' },
   { id: 'activity', label: '活动日志', icon: '◷' },
 ];
 </script>
@@ -29,11 +29,14 @@ const navItems = [
         type="button"
         class="nav-item"
         :class="{ active: activeView === item.id }"
+        :aria-label="item.label"
+        :title="item.label"
         :aria-current="activeView === item.id ? 'page' : undefined"
         @click="emit('select', item.id)"
       >
         <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
-        <span>{{ item.label }}</span>
+        <span class="nav-label">{{ item.label }}</span>
+        <span v-if="item.id === 'sites' && (statusUnknown || (runningSiteCount ?? 0) > 0)" class="nav-count" :aria-label="statusUnknown ? '网站状态未知' : `${runningSiteCount ?? 0} 个网站运行中`">{{ statusUnknown ? '—' : runningSiteCount }}</span>
       </button>
     </nav>
 

@@ -73,12 +73,15 @@ describe('signed runtime catalog', () => {
     const verified = verifyCatalogSignature(catalog, {
       trustRoot,
       appVersion: '0.0.2',
-      now: new Date('2026-10-12T12:00:00.000Z'),
+      now: new Date('2026-12-19T12:00:00.000Z'),
     });
 
     expect(verified.keyId).toBe('cxszn-menv-runtime-dev-2026');
     expect(verified.catalog.fixture).toBe(false);
-    expect(verified.catalog.artifacts).toHaveLength(7);
+    expect(createArtifactDownloadPlan(verified, 'php-8.6.1-nts-x64', {
+      stagingRoot: 'C:\\Users\\demo\\AppData\\Local\\cxszn-menv\\staging',
+      architecture: 'x64',
+    }).expectedSizeBytes).toBe(39_560_102);
     expect(verified.catalog.artifacts.every((artifact) => artifact.source.kind === 'official')).toBe(true);
     expect(verified.catalog.artifacts.every((artifact) => artifact.source.kind === 'official' && artifact.source.host === 'downloads.php.net')).toBe(true);
     expect(verified.catalog.artifacts.find((artifact) => artifact.version === '7.4.33')).toMatchObject({

@@ -1,18 +1,20 @@
-//! Filesystem adapter shared by the GUI and native CLI backup commands.
+//! Filesystem adapter shared by the GUI editor and native backup commands.
 pub(crate) use cxszn_menv_core::application::PhpIniBackupInfo;
 use cxszn_menv_core::application::{ApplicationError, ChangePlan, ConfirmationToken, Orchestrator};
 use cxszn_menv_core::ports::{
-    EnvironmentStore, IniBackupArtifact, PhpIniBackupStore, PortError, UserPathStore,
+    EnvironmentStore, IniBackupArtifact, PhpIniBackupStore, PhpIniStore, PortError, UserPathStore,
 };
-use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
-use std::os::windows::fs::MetadataExt;
+use cxszn_menv_core::windows::php_ini::{
+    ensure_no_reparse, extension_files, ini_hash, local_path, php_ini_path, publish_version_ini,
+    read_ini, retire_legacy_ini, version_ini_path,
+};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const MAX_INI_BYTES: u64 = cxszn_menv_core::application::MAX_INI_BYTES as u64;
 
-struct WindowsPhpIniBackupStore {
-    data_root: PathBuf,
+pub(crate) struct WindowsPhpIniBackupStore {
+    pub(crate) data_root: PathBuf,
 }
 
 pub(crate) fn bind_backup_source<S: EnvironmentStore, P: UserPathStore>(
@@ -48,7 +50,7 @@ impl WindowsPhpIniBackupStore {
     fn backup_path(&self, backup_id: &str) -> Result<PathBuf, PortError> {
         uuid::Uuid::parse_str(backup_id)
             .map_err(|_| PortError::InvalidPath("backup id must be a UUID".into()))?;
-        let root = cxszn_menv_core::windows::validate_local_windows_path(&self.data_root)?;
+        let root = local_path(&self.data_root)?;
         let path = PathBuf::from(root)
             .join("backups")
             .join("php-ini")
@@ -59,9 +61,17 @@ impl WindowsPhpIniBackupStore {
 }
 
 impl PhpIniBackupStore for WindowsPhpIniBackupStore {
+    fn source_path(
+        &self,
+        executable: &Path,
+        _detected: Option<&str>,
+    ) -> Result<Option<PathBuf>, PortError> {
+        let source = version_ini_path(executable)?;
+        Ok(self.exists(&source)?.then_some(source))
+    }
+
     fn read_source(&self, path: &Path) -> Result<Vec<u8>, PortError> {
-        let path = cxszn_menv_core::windows::validate_local_windows_path(path)?;
-        read_ini(Path::new(&path))
+        read_ini(path, MAX_INI_BYTES)
     }
 
     fn create_backup(
@@ -94,59 +104,58 @@ impl PhpIniBackupStore for WindowsPhpIniBackupStore {
 
     fn get_backup(&self, backup_id: &str) -> Result<IniBackupArtifact, PortError> {
         let path = self.backup_path(backup_id)?;
-        let sha256 = ini_hash(&read_ini(&path)?);
+        let sha256 = ini_hash(&read_ini(&path, MAX_INI_BYTES)?);
         Ok(IniBackupArtifact { path, sha256 })
     }
 }
 
-fn read_ini(path: &Path) -> Result<Vec<u8>, PortError> {
-    ensure_no_reparse(path, false)?;
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| PortError::Platform(format!("read php.ini backup source: {error}")))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(PortError::InvalidPath(
-            "php.ini backup source must be a regular local file".to_owned(),
-        ));
+impl PhpIniStore for WindowsPhpIniBackupStore {
+    fn template(&self, executable: &Path) -> Result<Option<(PathBuf, String)>, PortError> {
+        Ok(
+            cxszn_menv_core::windows::php_ini::version_ini_template(executable)?
+                .map(|(path, text)| (path.into(), text)),
+        )
     }
-    if metadata.len() > MAX_INI_BYTES {
-        return Err(PortError::InvalidPath(
-            "php.ini exceeds the 4 MiB backup limit".to_owned(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|error| PortError::Platform(format!("open php.ini: {error}")))?
-        .take(MAX_INI_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| PortError::Platform(format!("read php.ini: {error}")))?;
-    if bytes.len() as u64 > MAX_INI_BYTES {
-        return Err(PortError::InvalidPath(
-            "php.ini exceeds the 4 MiB backup limit".to_owned(),
-        ));
-    }
-    Ok(bytes)
-}
 
-fn ini_hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn ensure_no_reparse(path: &Path, allow_missing: bool) -> Result<(), PortError> {
-    for component in path.ancestors() {
-        match std::fs::symlink_metadata(component) {
-            Ok(metadata)
-                if metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0 =>
-            {
-                return Err(PortError::InvalidPath(
-                    "backup paths cannot contain symlinks or reparse points".to_owned(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(PortError::Platform(format!("check backup path: {error}"))),
-        }
+    fn target_path(&self, executable: &Path) -> Result<PathBuf, PortError> {
+        version_ini_path(executable)
     }
-    Ok(())
+
+    fn legacy_path(&self, executable: &Path) -> Result<Option<PathBuf>, PortError> {
+        let legacy = php_ini_path(&self.data_root, executable)?;
+        Ok(self.exists(&legacy)?.then_some(legacy))
+    }
+
+    fn retire_legacy(
+        &self,
+        executable: &Path,
+        plan_id: &str,
+        expected: &[u8],
+    ) -> Result<(), PortError> {
+        retire_legacy_ini(&self.data_root, executable, plan_id, expected)
+    }
+
+    fn exists(&self, path: &Path) -> Result<bool, PortError> {
+        ensure_no_reparse(path, true)?;
+        path.try_exists()
+            .map_err(|e| PortError::Platform(format!("inspect PHP configuration: {e}")))
+    }
+
+    fn extensions(&self, directory: &Path) -> Result<Vec<String>, PortError> {
+        extension_files(directory)
+    }
+
+    fn publish(
+        &self,
+        executable: &Path,
+        plan_id: &str,
+        expected: Option<&[u8]>,
+        content: &[u8],
+    ) -> Result<(), PortError> {
+        let id = uuid::Uuid::parse_str(plan_id)
+            .map_err(|_| PortError::InvalidPath("configuration plan id must be a UUID".into()))?;
+        publish_version_ini(executable, id.as_u128(), expected, content)
+    }
 }
 
 #[cfg(test)]

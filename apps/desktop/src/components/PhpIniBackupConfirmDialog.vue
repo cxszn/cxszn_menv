@@ -1,37 +1,85 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
-import type { RuntimeRecord } from '../types/runtime';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 
-const props = defineProps<{ open: boolean; runtime: RuntimeRecord | null; sourcePath: string; sourceSha256: string; busy?: boolean }>();
+defineProps<{
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  sourceLabel?: string;
+  sourcePath?: string | null;
+  sourceSha256?: string | null;
+  targetPath?: string | null;
+  targetLabel?: string;
+  legacyPath?: string | null;
+  busy?: boolean;
+  confirmDisabled?: boolean;
+  error?: string;
+}>();
+
 const emit = defineEmits<{ cancel: []; confirm: [] }>();
-const cancelButton = ref<HTMLButtonElement | null>(null);
+const dialog = ref<HTMLDialogElement | null>(null);
 
-watch(() => props.open, async (open) => {
-  if (open) {
-    await nextTick();
-    cancelButton.value?.focus();
-  }
-});
+onMounted(() => dialog.value?.showModal());
+onBeforeUnmount(() => dialog.value?.close());
 </script>
 
 <template>
-  <div v-if="open && runtime" class="dialog-layer" role="presentation" @keydown.esc="emit('cancel')">
-    <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="ini-backup-title" aria-describedby="ini-backup-copy">
-      <div class="dialog-icon" aria-hidden="true">▣</div>
-      <p class="eyebrow">备份 PHP 配置</p>
-      <h2 id="ini-backup-title">备份 PHP {{ runtime.version }} 的 php.ini？</h2>
-      <p id="ini-backup-copy" class="dialog-copy">
-        MEnv 会把当前配置复制到应用自己的备份目录。不会修改、覆盖或删除原始 php.ini，也不会自动打开外部编辑器。
-      </p>
-      <div class="dialog-plan">
-        <div><span>原配置文件</span><strong>{{ sourcePath }}</strong></div>
-        <div><span>原文件 SHA-256</span><strong>{{ sourceSha256 }}</strong></div>
-      </div>
-      <p class="dialog-copy">计划生成后文件若有变化，会要求重新确认。单个备份文件上限为 4 MiB。</p>
-      <div class="dialog-actions">
-        <button ref="cancelButton" type="button" class="button secondary" :disabled="busy" @click="emit('cancel')">取消</button>
-        <button type="button" class="button primary" :disabled="busy || !sourcePath || !sourceSha256" @click="emit('confirm')">{{ busy ? '备份中…' : '确认备份' }}</button>
-      </div>
-    </section>
-  </div>
+  <dialog
+    ref="dialog"
+    class="confirm-dialog ini-confirm"
+    aria-labelledby="ini-confirm-title"
+    aria-describedby="ini-confirm-copy"
+    @cancel.prevent="!busy && emit('cancel')"
+  >
+    <h2 id="ini-confirm-title">{{ title }}</h2>
+    <div class="ini-confirm-body">
+      <p id="ini-confirm-copy" class="dialog-copy">{{ description }}</p>
+      <dl v-if="sourcePath || sourceSha256 || targetPath || legacyPath" class="ini-confirm-paths">
+        <dt v-if="sourcePath">{{ sourceLabel ?? '配置来源' }}</dt>
+        <dd v-if="sourcePath">{{ sourcePath }}</dd>
+        <dt v-if="sourceSha256">源文件 SHA-256</dt>
+        <dd v-if="sourceSha256">{{ sourceSha256 }}</dd>
+        <dt v-if="targetPath">{{ targetLabel ?? '保存到' }}</dt>
+        <dd v-if="targetPath">{{ targetPath }}</dd>
+        <dt v-if="legacyPath">旧版 AppData 配置</dt>
+        <dd v-if="legacyPath">{{ legacyPath }}</dd>
+      </dl>
+      <slot />
+      <p v-if="error" class="ini-confirm-error" role="alert">{{ error }}</p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="button secondary" autofocus :disabled="busy" @click="emit('cancel')">{{ cancelLabel ?? '取消' }}</button>
+      <button type="button" class="button primary" :disabled="busy || confirmDisabled" @click="emit('confirm')">{{ confirmLabel }}</button>
+    </div>
+  </dialog>
 </template>
+
+<style scoped>
+.ini-confirm {
+  max-width: calc(100vw - 3rem);
+  max-height: calc(100dvh - 3rem);
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface-raised);
+  border-color: var(--border-light);
+}
+.ini-confirm[open] { display: flex; flex-direction: column; }
+.ini-confirm::backdrop { background: rgb(0 0 0 / 56%); }
+.ini-confirm-body { min-height: 0; overflow: auto; }
+.dialog-copy { color: var(--muted-strong); }
+.ini-confirm-paths {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border-light);
+  border-radius: 0.4rem;
+  background: var(--surface-soft);
+}
+.ini-confirm-paths dt { color: var(--muted-strong); font-size: 0.72rem; }
+.ini-confirm-paths dd { margin: 0 0 0.45rem; overflow-wrap: anywhere; font: 0.73rem/1.5 var(--mono); }
+.ini-confirm-paths dd:last-child { margin-bottom: 0; }
+.ini-confirm-error { color: var(--red); font-size: 0.8rem; overflow-wrap: anywhere; }
+.dialog-actions { flex: none; flex-wrap: wrap; padding-top: 0.5rem; }
+</style>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CoreService, InMemoryStateStore } from '@cxszn-menv/core';
 import { runCli, type CliCorePort } from '../src/index.js';
 
 type Call = { method: string; input?: unknown };
@@ -171,6 +172,36 @@ describe('CLI JSON protocol', () => {
     expect(planned).toEqual([
       { action: 'switch', runtimeId: 'php-8.2', targetRuntimeId: 'php-8.3', actor: 'codex' },
     ]);
+  });
+
+  it('preserves the first default when a second PHP minor is enabled through the CLI', async () => {
+    const core = new CoreService({
+      stateStore: new InMemoryStateStore(),
+      scannerPaths: ['C:\\PHP\\8.3\\php.exe', 'C:\\PHP\\8.6\\php.exe'],
+      fileSystem: { exists: () => true, isFile: () => true, realPath: (path) => path, isReparsePoint: () => false },
+      processProbe: {
+        run: async (path) => ({ exitCode: 0, stdout: `PHP ${path.includes('8.3') ? '8.3.12' : '8.6.0'} (cli) (NTS x64)`, stderr: '' }),
+      },
+    });
+    const scan = await runJson(['runtime', 'scan', '--json'], core);
+    const { runtimes } = scan.output.result as { runtimes: Array<{ id: string }> };
+    expect(runtimes).toHaveLength(2);
+    for (const { id } of runtimes) {
+      const planned = await runJson(['runtime', 'enable', '--runtime-id', id, '--json'], core);
+      const { planId, planHash } = planned.output.result as { planId: string; planHash: string };
+      const confirmed = await runJson(['change', 'confirm', '--plan-id', planId, '--json'], core);
+      const token = confirmed.output.result as string;
+      const applied = await runJson([
+        'change', 'apply', '--plan-id', planId, '--plan-hash', planHash,
+        '--confirmation-token', token, '--idempotency-key', `enable-${id}`, '--json',
+      ], core);
+      expect(applied.output.result).toMatchObject({ status: 'succeeded' });
+    }
+    const state = await runJson(['runtimes', 'list', '--json'], core);
+    expect(state.output.result).toMatchObject({
+      runtimes: [{ activation: 'active' }, { activation: 'active' }],
+      pathLease: { enabled: true, runtimeId: runtimes[0]?.id },
+    });
   });
 
   it('requires plan hash, confirmation token and idempotency key before apply', async () => {

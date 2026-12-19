@@ -1,0 +1,69 @@
+{
+  "valid": { "runtimeId": "php-83" },
+  "variants": [
+    { "name": "read project ini", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "web/public" } } },
+    { "name": "create project ini from template", "set": {
+      "idempotencyKey": "sample-project-ini", "sourcePath": null, "sourceSha256": null, "content": "memory_limit = 128M",
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" },
+      "templateSource": { "path": "D:\\PHP83\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } },
+    { "name": "create external version ini from template", "set": {
+      "idempotencyKey": "sample-version-ini", "sourcePath": null, "sourceSha256": null, "content": "memory_limit = 128M", "options": { "externalConfirmed": true },
+      "project": null, "templateSource": { "path": "D:\\PHP83\\php.ini-production", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } },
+    { "name": "read project response with template", "set": {
+      "path": null, "sourceSha256": null, "content": "", "truncated": false, "targetPath": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "extensionDir": "D:\\PHP83\\ext", "extensions": ["curl"],
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" },
+      "template": { "path": "D:\\PHP83\\php.ini", "content": "memory_limit = 128M", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } },
+    { "name": "plan save without options", "set": {
+      "idempotencyKey": "sample-ini-save", "sourcePath": "D:\\PHP83\\php.ini", "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content": "memory_limit = 128M"
+    } },
+    { "name": "plan save with null options and no current source", "set": {
+      "idempotencyKey": "sample-new-ini", "sourcePath": null, "sourceSha256": null, "content": "", "options": null
+    } },
+    { "name": "plan save with explicit external permission and legacy source", "set": {
+      "idempotencyKey": "sample-ini-move", "sourcePath": null, "sourceSha256": null, "content": "memory_limit = 128M",
+      "options": { "externalConfirmed": true, "legacy": { "path": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+    } },
+    { "name": "read response without legacy field", "set": {
+      "path": "D:\\PHP83\\php.ini", "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content": "memory_limit = 128M", "truncated": false, "targetPath": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "extensionDir": "D:\\PHP83\\ext", "extensions": ["curl"]
+    } },
+    { "name": "read response with local ini and no legacy file", "set": {
+      "path": "D:\\PHP83\\php.ini", "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content": "memory_limit = 128M", "truncated": false, "targetPath": "D:\\PHP83\\php.ini", "extensionDir": "D:\\PHP83\\ext", "extensions": ["curl"], "legacy": null, "project": null, "template": null
+    } },
+    { "name": "read response with only legacy ini", "set": {
+      "path": null, "sourceSha256": null, "content": "", "truncated": false, "targetPath": "D:\\PHP83\\php.ini", "extensionDir": "D:\\PHP83\\ext", "extensions": ["curl"],
+      "legacy": { "path": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "content": "memory_limit = 128M", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } }
+  ],
+  "invalid": [
+    { "name": "caller-supplied directory", "set": { "path": "D:\\Other" } },
+    { "name": "project does not name its target path", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "targetPath": "C:\\Other\\php.ini" } } },
+    { "name": "project root must be absolute", "set": { "project": { "projectRoot": "Sites\\demo", "runDirectory": "public" } } },
+    { "name": "project root must be local", "set": { "project": { "projectRoot": "\\\\server\\Sites\\demo", "runDirectory": "public" } } },
+    { "name": "project root cannot be the public directory", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "." } } },
+    { "name": "project run directory cannot traverse", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "web/../public" } } },
+    { "name": "project result requires the fixed private path", "variant": "read project response with template", "set": { "targetPath": "C:\\Sites\\demo\\config\\php.ini" } },
+    { "name": "template response cannot have a current file", "variant": "read project response with template", "set": { "path": "C:\\Sites\\demo\\.cxszn_menv\\php.ini" } },
+    { "name": "template response requires its content", "variant": "read project response with template", "set": {
+      "template": { "path": "D:\\PHP83\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } },
+    { "name": "template source cannot accompany current file", "variant": "create project ini from template", "set": {
+      "sourcePath": "C:\\Sites\\demo\\.cxszn_menv\\php.ini", "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    } },
+    { "name": "project save rejects external permission", "variant": "create project ini from template", "set": { "options": { "externalConfirmed": true } } },
+    { "name": "project save rejects legacy source", "variant": "create project ini from template", "set": {
+      "options": { "legacy": { "path": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+    } },
+    { "name": "empty runtime ID", "set": { "runtimeId": "" } },
+    { "name": "save source without digest", "variant": "plan save without options", "remove": "sourceSha256" },
+    { "name": "string external permission", "variant": "plan save with explicit external permission and legacy source", "set": { "options": { "externalConfirmed": "true" } } },
+    { "name": "text in legacy options binding", "variant": "plan save with explicit external permission and legacy source", "set": {
+      "options": { "legacy": { "path": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content": "memory_limit = 128M" } }
+    } },
+    { "name": "legacy response without its content", "variant": "read response with only legacy ini", "set": {
+      "legacy": { "path": "C:\\MEnv\\php-ini\\D\\PHP83\\php.exe\\php.ini", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    } }
+  ]
+}

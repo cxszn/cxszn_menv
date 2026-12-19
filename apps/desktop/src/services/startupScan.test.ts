@@ -5,7 +5,7 @@ import type { RuntimeRecord } from '../types/runtime';
 const baseSnapshot = {
   platform: 'windows' as const,
   platformLabel: 'Windows 11 · 当前用户',
-  pathLease: 'inactive' as const,
+  pathLease: { enabled: false, runtimeId: null },
   runtimes: [],
   activities: [],
 };

@@ -10,7 +10,7 @@ use cxszn_menv_domain::{
 use cxszn_menv_ports::{PortError, RuntimeProvider, ScanRequest, VerifyPathRequest};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -246,7 +246,7 @@ fn strip_extended_drive_prefix(path: PathBuf) -> PathBuf {
 
 #[cfg(windows)]
 fn run_bounded(executable: &Path, args: &[&str]) -> Result<Output, PortError> {
-    let mut child = Command::new(executable)
+    let mut child = crate::console::background_command(executable)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

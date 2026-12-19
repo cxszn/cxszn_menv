@@ -38,13 +38,21 @@ export interface ActivityEntry {
   tone: 'neutral' | 'success' | 'warning' | 'error';
 }
 
+export interface PhpHistoryEntry {
+  action: 'upgrade' | 'rollback' | 'migrate' | 'uninstall' | 'install';
+  runtimeId: string;
+  previousRuntimeId?: string;
+}
+
 export interface EnvironmentSnapshot {
   platform: 'windows';
   platformLabel: string;
-  pathLease: 'active' | 'inactive' | 'conflict';
+  pathLease: { enabled: boolean; runtimeId: string | null; phpCommands?: Record<string, string> };
   runtimes: RuntimeRecord[];
   activities: ActivityEntry[];
   lastScanAt: string | null;
+  pendingPhpCleanup?: PendingPhpCleanup[];
+  phpHistory?: PhpHistoryEntry[];
 }
 
 /**
@@ -59,11 +67,12 @@ export interface RuntimeCatalogArtifact {
   version: string;
   architecture: 'x64' | 'x86' | 'arm64' | 'unknown';
   threadSafety: 'ts' | 'nts' | 'not-applicable' | 'unknown';
-  lifecycle: 'supported' | 'eol' | 'archival' | 'revoked';
+  lifecycle: 'supported' | 'eol' | 'archival' | 'revoked' | 'unknown';
   legacy: boolean;
   archival: boolean;
   available: boolean;
   installed: boolean;
+  officialOnly?: boolean;
   fileName?: string;
   sizeBytes?: number;
 }
@@ -71,6 +80,7 @@ export interface RuntimeCatalogArtifact {
 export interface RuntimeInstallPlan {
   planId: string;
   artifact: RuntimeCatalogArtifact;
+  installDirectory: string;
 }
 
 export interface RuntimeRegistrationPlan {
@@ -78,22 +88,100 @@ export interface RuntimeRegistrationPlan {
   runtime: RuntimeRecord;
 }
 
-export interface TerminalEvent {
-  kind: 'output' | 'closed' | 'exited';
-  text?: string;
-  code?: string;
+export type PhpChangeAction = 'enable' | 'disable' | 'set-default';
+export type PhpFileAction = 'migrate' | 'uninstall';
+export type PhpManualRemoval = 'unregister' | 'delete-directory';
+
+export interface PhpFileProcess {
+  pid: number;
+  executable: string;
+  createdAt: string;
 }
 
-export interface TerminalSession {
-  sessionId: string;
-  cwd: string;
+export interface PhpFileChange {
+  installDirectory: string;
+  destinationDirectory: string | null;
+  iniPath: string | null;
+  backupPaths: string[];
+  journalPath: string | null;
+  sourceIdentity: string;
+  processes?: PhpFileProcess[];
+  manualRemoval?: PhpManualRemoval;
+}
+
+export interface PhpFilePlan {
+  planId: string;
+  phpFiles: PhpFileChange;
+  phpCommands?: PhpCommandChange;
+}
+
+export interface PhpUpgradeBinding {
+  artifactId: string | null;
+  sourceVersion: string;
+  targetVersion: string;
+  targetExecutable: string;
+  targetExists: boolean;
+  configSource: string | null;
+  configIdentity: string;
+  extensions: string[];
+  externalExtensions: string[];
+}
+
+export interface PhpUpgradePlan {
+  planId: string;
+  phpUpgrade: PhpUpgradeBinding;
+  phpCommands?: PhpCommandChange;
+}
+
+export interface PendingPhpCleanup {
+  operationId: string;
+  installDirectory: string;
+  destinationDirectory: string | null;
+  manualRemoval?: PhpManualRemoval;
+}
+
+export interface PhpCommandChange {
+  command: string;
+  replacedRuntimeId?: string | null;
+  previousDefaultId: string | null;
+  defaultId: string | null;
+  bindings?: Record<string, string>;
+}
+
+export interface PhpIniProject {
+  projectRoot: string;
+  runDirectory: string;
 }
 
 export interface PhpIniResult {
   runtimeId: string;
   path: string | null;
-  content: string | null;
-  truncated: boolean;
+  content: string;
+  truncated: false;
+  sourceSha256: string | null;
+  targetPath: string;
+  extensionDir: string;
+  extensions: string[];
+  legacy?: { path: string; content: string; sha256: string } | null;
+  project?: PhpIniProject | null;
+  template?: { path: string; content: string; sha256: string } | null;
+}
+
+export interface PhpIniSaveOptions {
+  externalConfirmed: boolean;
+  legacy: { path: string; sha256: string } | null;
+}
+
+export interface PhpIniSavePlan {
+  planId: string;
+  targetPath: string;
+}
+
+export interface PhpIniSaveResult {
+  runtimeId: string;
+  path: string;
+  backupPath: string | null;
+  operationId: string;
 }
 
 export interface PhpIniBackupInfo {
@@ -102,29 +190,122 @@ export interface PhpIniBackupInfo {
   backupPath: string;
 }
 
+export type PhpSiteServerMode = 'auto' | 'php' | 'laravel';
+export type PhpSiteIniMode = 'version' | 'minimal' | 'custom';
+
+export interface PhpSiteProject {
+  projectRoot: string;
+  runDirectory: string;
+  framework: string;
+  serverMode: PhpSiteServerMode;
+  iniMode: PhpSiteIniMode;
+  iniPath: string | null;
+}
+
+export interface PhpSiteInspectionInput {
+  projectRoot: string;
+  runDirectory: string | null;
+  runtimeId: string | null;
+  port: number | null;
+  excludeSiteId: string | null;
+  iniMode: PhpSiteIniMode;
+  iniPath: string | null;
+  serverMode: PhpSiteServerMode;
+}
+
+export interface PhpSiteInspection {
+  projectRoot: string;
+  framework: string;
+  runDirectory: string;
+  directories: string[];
+  docroot: string;
+  entry: string | null;
+  phpRequirement: string | null;
+  phpCompatible: boolean | null;
+  composerReady: boolean | null;
+  laravelRouter: string | null;
+  warnings: string[];
+  blockers: string[];
+  versionIniPath: string | null;
+  versionIniExists: boolean;
+  portProblem: string | null;
+  iniProblem: string | null;
+  canCreateProjectIni?: boolean;
+}
+
+export interface PhpSite {
+  id: string;
+  runtimeId: string;
+  executablePath: string;
+  version: string;
+  name: string;
+  docroot: string;
+  port: number;
+  createdAt: string;
+  updatedAt: string;
+  bindingRemoved: boolean;
+  problem?: string | null;
+  canDiagnose?: boolean;
+  project?: PhpSiteProject | null;
+}
+
+export interface PhpSiteDraft {
+  id: string | null;
+  runtimeId: string;
+  name: string;
+  docroot: string;
+  port: number;
+  allowDuplicate: boolean;
+  project?: PhpSiteProject | null;
+}
+
+export interface PhpSitePlan {
+  planId: string;
+  site: PhpSite;
+  serverId: string | null;
+}
+
 export interface PhpServerInfo {
   serverId: string;
+  siteId?: string | null;
   runtimeId: string;
+  version: string;
+  name: string;
+  executablePath: string;
   docroot: string;
   endpoint: string;
+  port: number;
+  pid: number;
   logPath: string;
+  project?: PhpSiteProject | null;
+  diagnostic?: boolean;
 }
 
 export interface WebServerDiagnostic {
   server: string;
   detected: boolean;
+  checkedPaths: string[];
   configPaths: string[];
   phpReferences: string[];
+  readErrors: string[];
   warnings: string[];
 }
 
 export interface RuntimeService {
   getSnapshot(): Promise<EnvironmentSnapshot>;
   scan(): Promise<EnvironmentSnapshot>;
-  planEnable(runtimeId: string): Promise<{ planId: string; runtime: RuntimeRecord }>;
-  applyEnable(planId: string): Promise<EnvironmentSnapshot>;
+  planPhpChange(action: PhpChangeAction, runtimeId: string): Promise<{ planId: string; phpCommands: PhpCommandChange }>;
+  applyPhpChange(planId: string): Promise<void>;
+  cancelPhpChange(planId: string): void;
+  planPhpFiles(action: PhpFileAction, runtimeId: string, manualRemoval?: PhpManualRemoval): Promise<PhpFilePlan>;
+  applyPhpFiles(planId: string): Promise<void>;
+  cancelPhpFiles(planId: string): void;
+  retryPhpCleanup(operationId: string): Promise<void>;
+  planPhpUpgrade(runtimeId: string, artifactId: string | null, rollbackRuntimeId: string | null): Promise<PhpUpgradePlan>;
+  applyPhpUpgrade(planId: string): Promise<void>;
+  cancelPhpUpgrade(planId: string): void;
   /** Read verified catalog metadata; this never downloads or mutates files. */
-  listPhpCatalog(): Promise<RuntimeCatalogArtifact[]>;
+  listPhpCatalog(refresh?: boolean): Promise<RuntimeCatalogArtifact[]>;
   /** Create an install plan. Applying it still requires explicit UI confirmation. */
   planPhpInstall(artifactId: string): Promise<RuntimeInstallPlan>;
   /** Recover unexpired plans persisted before a desktop restart. */
@@ -136,19 +317,35 @@ export interface RuntimeService {
   /** Verify and manually register an external PHP path after confirmation. */
   planPhpRegister(path: string): Promise<RuntimeRegistrationPlan>;
   applyPhpRegister(planId: string): Promise<EnvironmentSnapshot>;
+  cancelPhpRegister(planId: string): void;
   planPhpIniBackup(runtimeId: string): Promise<{ planId: string; runtime: RuntimeRecord; sourcePath: string; sourceSha256: string }>;
   applyPhpIniBackup(planId: string): Promise<PhpIniBackupInfo>;
-  /** Start the fixed PowerShell terminal session. */
-  startTerminal(cwd?: string): Promise<TerminalSession>;
-  /** Send literal terminal input; the native adapter enforces its byte limit. */
-  sendTerminalInput(sessionId: string, input: string): Promise<void>;
-  /** Poll bounded terminal events without exposing arbitrary process execution. */
-  pollTerminal(sessionId: string): Promise<TerminalEvent[]>;
-  /** Close a terminal session and its child process tree. */
-  closeTerminal(sessionId: string): Promise<void>;
-  readPhpIni(runtimeId: string): Promise<PhpIniResult>;
-  startPhpServer(input: { runtimeId: string; docroot: string; host: string; port: number }): Promise<PhpServerInfo>;
+  cancelPhpIniBackup(planId: string): void;
+  planPhpIniSave(source: PhpIniResult, content: string, options?: PhpIniSaveOptions): Promise<PhpIniSavePlan>;
+  applyPhpIniSave(planId: string): Promise<PhpIniSaveResult>;
+  cancelPhpIniSave(planId: string): void;
+  readPhpIni(runtimeId: string, project?: PhpIniProject): Promise<PhpIniResult>;
+  openPhpIniDirectory(runtimeId: string): Promise<void>;
+  choosePhpDocroot(): Promise<string | null>;
+  choosePhpSiteIni(): Promise<string | null>;
+  inspectPhpSiteProject(input: PhpSiteInspectionInput): Promise<PhpSiteInspection>;
+  listPhpSites(): Promise<PhpSite[]>;
+  planPhpSite(draft: PhpSiteDraft | null, siteId: string | null): Promise<PhpSitePlan>;
+  applyPhpSite(planId: string): Promise<void>;
+  cancelPhpSite(planId: string): void;
+  startSavedPhpSite(siteId: string): Promise<PhpServerInfo>;
+  diagnosePhpSite(siteId: string, expectedServerId: string | null): Promise<PhpServerInfo>;
+  openPhpSiteDirectory(siteId: string): Promise<void>;
+  startPhpServer(input: {
+    runtimeId: string; docroot: string; host: string; port: number; name?: string; allowDuplicate?: boolean;
+  }): Promise<PhpServerInfo>;
   stopPhpServer(serverId: string): Promise<void>;
+  getCurrentPhpServer(): Promise<PhpServerInfo | null>;
+  listPhpServers(): Promise<PhpServerInfo[]>;
+  suggestPhpServerPort(excludeSiteId?: string): Promise<number>;
+  getPhpServerStatus(serverId: string): Promise<boolean>;
+  openPhpServer(serverId: string): Promise<void>;
+  readPhpServerLog(serverId: string): Promise<string>;
   diagnoseWebServers(): Promise<WebServerDiagnostic[]>;
 }
 
@@ -171,7 +368,7 @@ export const availabilityLabels: Record<RuntimeAvailability, string> = {
 export const activationLabels: Record<ActivationState, string> = {
   disabled: '未启用',
   enabling: '启用中',
-  active: '当前启用',
+  active: '已启用',
   disabling: '停用中',
   failed: '启用失败',
 };
@@ -182,3 +379,17 @@ export const healthLabels: Record<HealthState, string> = {
   warning: '需检查',
   error: '异常',
 };
+
+export function managedPhpPath(runtime: RuntimeRecord): string | null {
+  if (runtime.family !== 'php' || runtime.availability !== 'managed' || runtime.source !== 'managed') return null;
+  return runtime.path;
+}
+
+export function manualPhpPath(runtime: RuntimeRecord): string | null {
+  if (runtime.family !== 'php' || runtime.availability !== 'manual' || runtime.source !== 'manual') return null;
+  return runtime.path;
+}
+
+export function isLegacyManagedPhpPath(path: string): boolean {
+  return /\\cxszn-menv\\versions\\php\\\d+\.\d+\.\d+\\x86_64\\php\.exe$/i.test(path);
+}

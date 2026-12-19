@@ -1,5 +1,5 @@
 use cxszn_menv_core::domain::{
-    Architecture, Availability, PhpThreadSafety, RuntimeFamily, RuntimeRecord,
+    Architecture, Availability, Ownership, PhpThreadSafety, RuntimeFamily, RuntimeRecord,
 };
 use cxszn_menv_core::windows::PhpArtifactSummary;
 
@@ -20,10 +20,8 @@ pub(crate) fn mark_installed(artifacts: &mut [PhpArtifactSummary], runtimes: &[R
                     "nts" => runtime.thread_safety == PhpThreadSafety::Nts,
                     _ => false,
                 }
-                && matches!(
-                    runtime.availability,
-                    Availability::DetectedUnmanaged | Availability::Manual | Availability::Managed
-                )
+                && runtime.ownership == Ownership::Managed
+                && runtime.availability == Availability::Managed
         });
     }
 }
@@ -56,10 +54,20 @@ mod tests {
             "8.5.11",
             architecture,
             r"C:\fixture\php.exe",
-            RuntimeSource::Manual,
+            RuntimeSource::ManagedCatalog,
         );
         runtime.thread_safety = thread_safety;
         runtime
+    }
+
+    #[test]
+    fn external_installation_does_not_block_a_managed_copy() {
+        let mut artifacts = vec![catalog_artifact()];
+        let mut external = runtime(Architecture::X64, PhpThreadSafety::Nts);
+        external.ownership = cxszn_menv_core::domain::Ownership::Manual;
+        external.availability = Availability::Manual;
+        mark_installed(&mut artifacts, &[external]);
+        assert!(!artifacts[0].installed);
     }
 
     #[test]
@@ -93,7 +101,7 @@ mod tests {
         local.availability = Availability::InvalidPath;
         mark_installed(&mut artifacts, &[local.clone()]);
         assert!(!artifacts[0].installed);
-        local.availability = Availability::Manual;
+        local.availability = Availability::Managed;
         local.thread_safety = PhpThreadSafety::Unknown;
         mark_installed(&mut artifacts, &[local]);
         assert!(!artifacts[0].installed);

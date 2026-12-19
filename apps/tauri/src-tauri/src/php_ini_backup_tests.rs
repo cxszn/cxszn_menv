@@ -58,6 +58,7 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("menv-ini-backup-{}", Uuid::new_v4()));
         let external_root = root.join("external-php");
         std::fs::create_dir_all(&external_root).expect("create isolated external fixture");
+        std::fs::write(external_root.join("php.exe"), b"fixture").expect("PHP fixture");
         let source = external_root.join("php.ini");
         std::fs::write(&source, SOURCE_BYTES).expect("create external php.ini fixture");
         let mut runtime = RuntimeRecord::discovered(
@@ -119,6 +120,9 @@ impl Fixture {
     }
 }
 
+#[path = "php_ini_save_tests.rs"]
+mod save_tests;
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let temp_root = std::env::temp_dir();
@@ -137,6 +141,27 @@ fn confirmation(service: &Orchestrator<MemoryStore>, plan: &ChangePlan) -> Confi
     service
         .issue_confirmation_token(plan)
         .expect("explicit test approval")
+}
+
+#[test]
+fn backup_uses_only_the_version_ini_even_when_php_detects_a_global_ini() {
+    let fixture = Fixture::new();
+    let global = fixture.root.join("global.ini");
+    std::fs::write(&global, b"global configuration").unwrap();
+    let store = WindowsPhpIniBackupStore {
+        data_root: fixture.data_root.clone(),
+    };
+    let executable = fixture.source.with_file_name("php.exe");
+    let detected = global.to_str();
+
+    assert_eq!(
+        store.source_path(&executable, detected).unwrap(),
+        Some(fixture.source.clone())
+    );
+    std::fs::remove_file(&fixture.source).unwrap();
+    assert_eq!(store.source_path(&executable, detected).unwrap(), None);
+    assert_eq!(std::fs::read(global).unwrap(), b"global configuration");
+    assert!(!fixture.data_root.exists());
 }
 
 #[test]

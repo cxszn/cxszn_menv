@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cxszn-menv.local/schema/native-php-ini-v1",
+  "title": "MEnv native PHP configuration contracts",
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}(?![\\s\\S])" },
+    "localWindowsPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z]:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+      "not": { "pattern": "[ .](?:[\\\\/]|$)" }
+    },
+    "projectIniPath": {
+      "$ref": "#/$defs/localWindowsPath",
+      "pattern": "[\\\\/]\\.cxszn_menv[\\\\/]php\\.ini(?![\\s\\S])"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectRoot", "runDirectory"],
+      "properties": {
+        "projectRoot": { "$ref": "#/$defs/localWindowsPath" },
+        "runDirectory": {
+          "type": "string",
+          "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:[\\\\/][^\\\\/:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+)*(?![\\s\\S])",
+          "not": { "pattern": "(?:^|[\\\\/])\\.|[ .](?:[\\\\/]|$)" }
+        }
+      }
+    },
+    "sourceBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/text" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "saveOptions": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "externalConfirmed": { "type": "boolean", "default": false },
+        "legacy": { "anyOf": [{ "$ref": "#/$defs/sourceBinding" }, { "type": "null" }] }
+      }
+    },
+    "fileRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "content", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/text" },
+        "content": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "title": "read_php_ini and open_php_ini_directory arguments (project only applies to read_php_ini)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "project": { "anyOf": [{ "$ref": "#/$defs/project" }, { "type": "null" }] }
+      }
+    },
+    {
+      "title": "plan_php_ini_save arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId", "idempotencyKey", "content"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "idempotencyKey": { "$ref": "#/$defs/text" },
+        "sourcePath": { "type": ["string", "null"], "minLength": 1 },
+        "sourceSha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "content": { "type": "string" },
+        "options": { "$ref": "#/$defs/saveOptions" },
+        "project": { "anyOf": [{ "$ref": "#/$defs/project" }, { "type": "null" }] },
+        "templateSource": { "anyOf": [{ "$ref": "#/$defs/sourceBinding", "properties": { "path": { "$ref": "#/$defs/localWindowsPath" } } }, { "type": "null" }] }
+      },
+      "if": { "required": ["sourcePath"], "properties": { "sourcePath": { "type": "string" } } },
+      "then": { "required": ["sourceSha256"], "properties": { "sourceSha256": { "$ref": "#/$defs/sha256" } } },
+      "else": { "properties": { "sourceSha256": { "type": "null" } } },
+      "allOf": [{
+        "if": { "required": ["project"], "properties": { "project": { "type": "object" } } },
+        "then": { "properties": {
+          "options": { "properties": { "externalConfirmed": { "const": false }, "legacy": { "type": "null" } } },
+          "sourcePath": { "anyOf": [{ "$ref": "#/$defs/projectIniPath" }, { "type": "null" }] }
+        } }
+      }, {
+        "if": { "required": ["templateSource"], "properties": { "templateSource": { "type": "object" } } },
+        "then": { "properties": {
+          "options": { "properties": { "legacy": { "type": "null" } } },
+          "sourcePath": { "type": "null" }
+        } }
+      }]
+    },
+    {
+      "title": "read_php_ini result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId", "path", "content", "truncated", "sourceSha256", "targetPath", "extensionDir", "extensions"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "path": { "type": ["string", "null"], "minLength": 1 },
+        "content": { "type": "string" },
+        "truncated": { "type": "boolean" },
+        "sourceSha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "targetPath": { "$ref": "#/$defs/text" },
+        "extensionDir": { "$ref": "#/$defs/text" },
+        "extensions": { "type": "array", "items": { "type": "string" } },
+        "legacy": { "anyOf": [{ "$ref": "#/$defs/fileRead" }, { "type": "null" }] },
+        "project": { "anyOf": [{ "$ref": "#/$defs/project" }, { "type": "null" }] },
+        "template": { "anyOf": [{ "$ref": "#/$defs/fileRead", "properties": { "path": { "$ref": "#/$defs/localWindowsPath" } } }, { "type": "null" }] }
+      },
+      "allOf": [{
+        "if": { "required": ["project"], "properties": { "project": { "type": "object" } } },
+        "then": { "properties": {
+          "legacy": { "type": "null" },
+          "path": { "anyOf": [{ "$ref": "#/$defs/projectIniPath" }, { "type": "null" }] },
+          "targetPath": { "$ref": "#/$defs/projectIniPath" }
+        } }
+      }, {
+        "if": { "required": ["template"], "properties": { "template": { "type": "object" } } },
+        "then": { "properties": { "path": { "type": "null" }, "sourceSha256": { "type": "null" }, "legacy": { "type": "null" } } }
+      }]
+    }
+  ]
+}

@@ -120,4 +120,9 @@ describe('probePhpExecutable', () => {
     expect(php6).toMatchObject({ availability: 'unsupported', health: 'warning' });
     expect(php57).toMatchObject({ availability: 'unsupported', health: 'warning' });
   });
+
+  it.each([['8.6.0', 'detected-unmanaged'], ['8.7.0', 'unsupported']])('classifies local PHP %s', async (version, availability) => {
+    const result = await probePhpExecutable('C:\\Tools\\PHP\\php.exe', createProbe(), createRunner(`PHP ${version} (cli) (NTS x64)\n`));
+    expect(result).toMatchObject({ version, availability });
+  });
 });

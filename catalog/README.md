@@ -21,8 +21,12 @@ validated by `schema/runtime-trust-root.schema.json`. The accompanying
 `manifests/php-windows-official.json` is a generated, signed metadata catalog
 for the verified x64 NTS PHP artifacts. Its sources are fixed to
 `downloads.php.net/~windows/releases/`; the catalog contains no binary payload.
-It currently lists seven x64 NTS artifacts: 8.2.34, 8.3.35, 8.4.26 and 8.5.11
-as supported releases, plus EOL/legacy 8.1.34, 8.0.30 and 7.4.33. PHP 5.6 and
+Revision 3 adds 8.6.1, 8.5.14, 8.4.29, 8.3.38 and 8.2.37. The stable
+ZIPs use the official `archives/` URLs so an upstream patch release can
+rotate the latest-only links without breaking existing plans. The catalog
+also retains 8.2.34, 8.3.35, 8.4.26, 8.5.11 and the three legacy releases.
+Desktop refresh reads the official Windows `releases.json` index for discovery
+only. An unsigned entry cannot produce a download plan. PHP 5.6 and
 older 7.x builds remain unavailable until an official, verifiable x64 artifact
 can be added.
 Run `pnpm catalog:verify` to verify the signature and print safe, non-writing

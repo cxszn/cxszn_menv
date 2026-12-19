@@ -14,9 +14,27 @@ pub mod mysql;
 pub mod node;
 pub mod path;
 pub mod php;
+#[cfg(windows)]
+pub mod php_files;
+#[cfg(windows)]
+pub mod php_ini;
+#[cfg(windows)]
+mod php_processes;
+#[cfg(windows)]
+pub mod php_releases;
+#[cfg(windows)]
+pub mod php_server;
+#[cfg(windows)]
+pub mod php_upgrade;
 pub mod python;
 pub mod shim;
+#[cfg(windows)]
+pub mod site_project;
 pub mod store;
+#[cfg(windows)]
+pub mod web_actions;
+#[cfg(windows)]
+pub mod web_diagnostics;
 
 pub use path::{
     merge_app_owned_entry, path_hash, validate_local_windows_path, WindowsUserPathStore,

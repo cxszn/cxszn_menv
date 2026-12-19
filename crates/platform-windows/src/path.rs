@@ -8,6 +8,7 @@
 
 use cxszn_menv_ports::{PathLease, PortError, UserPathStore};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -34,12 +35,6 @@ pub struct UserPathSnapshot {
     pub value_type: PathValueType,
 }
 
-#[derive(Clone, Debug)]
-struct LastObserved {
-    raw: String,
-    hash: String,
-}
-
 /// Merge one app-owned shim entry without normalizing or deleting unrelated
 /// entries.  The comparison is Windows case-insensitive and slash-insensitive
 /// but the original spelling of every unrelated entry is preserved.
@@ -49,11 +44,20 @@ pub fn merge_app_owned_entry(
     enabled: bool,
 ) -> Result<String, PortError> {
     let app_entry = validate_local_windows_path(app_entry)?;
+    if app_entry.contains([';', '\0']) {
+        return Err(PortError::InvalidPath(
+            "a PATH lease must contain one directory".into(),
+        ));
+    }
     let app_key = path_key(Path::new(&app_entry));
-    let mut entries = split_path(raw_path);
+    let mut entries = if raw_path.is_empty() {
+        Vec::new()
+    } else {
+        split_path(raw_path)
+    };
     entries.retain(|entry| path_key(Path::new(entry)) != app_key);
     if enabled {
-        entries.push(app_entry);
+        entries.insert(0, app_entry);
     }
     Ok(entries.join(";"))
 }
@@ -288,7 +292,7 @@ fn wide(value: &str) -> Vec<u16> {
 /// plan was pending.
 pub struct WindowsUserPathStore {
     shim_directory: PathBuf,
-    observed: Mutex<Option<LastObserved>>,
+    observed: Mutex<Option<UserPathSnapshot>>,
 }
 
 impl WindowsUserPathStore {
@@ -311,17 +315,14 @@ impl WindowsUserPathStore {
         &self.shim_directory
     }
 
-    fn validate_lease(&self, lease: &PathLease) -> Result<String, PortError> {
-        let requested = validate_local_windows_path(&lease.shim_directory)?;
+    fn validate_directory(&self, directory: &Path) -> Result<(), PortError> {
+        let requested = validate_local_windows_path(directory)?;
         if path_key(Path::new(&requested)) != path_key(&self.shim_directory) {
             return Err(PortError::InvalidPath(
                 "the PATH lease is not owned by this MEnv shim directory".to_owned(),
             ));
         }
-        if lease.lease_id.trim().is_empty() {
-            return Err(PortError::InvalidPath("PATH lease id is empty".to_owned()));
-        }
-        Ok(requested)
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -349,10 +350,7 @@ impl WindowsUserPathStore {
             .observed
             .lock()
             .map_err(|_| PortError::Platform("PATH lease mutex is poisoned".to_owned()))?;
-        *observed = Some(LastObserved {
-            raw: snapshot.raw.clone(),
-            hash: snapshot.hash.clone(),
-        });
+        *observed = Some(snapshot.clone());
         Ok(())
     }
 
@@ -361,70 +359,101 @@ impl WindowsUserPathStore {
             .observed
             .lock()
             .map_err(|_| PortError::Platform("PATH lease mutex is poisoned".to_owned()))?;
-        if let Some(last) = &*observed {
-            if last.hash != snapshot.hash || last.raw != snapshot.raw {
+        if observed.as_ref().is_some_and(|last| last != snapshot) {
+            return Err(PortError::Platform(
+                "user PATH changed outside MEnv; refusing to overwrite it".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn update_path(
+        &self,
+        enabled: bool,
+        commit: impl FnOnce(Vec<String>) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        self.update_path_with(
+            enabled,
+            || self.read_snapshot(),
+            |next| self.write_snapshot(next),
+            notify_environment_change,
+            commit,
+        )
+    }
+
+    pub(super) fn update_path_with(
+        &self,
+        enabled: bool,
+        read: impl Fn() -> Result<UserPathSnapshot, PortError>,
+        write: impl Fn(&UserPathSnapshot) -> Result<(), PortError>,
+        notify: impl Fn() -> Result<(), PortError>,
+        commit: impl FnOnce(Vec<String>) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        let before = read()?;
+        self.check_expected(&before)?;
+        let raw = merge_app_owned_entry(&before.raw, &self.shim_directory, enabled)?;
+        if raw == before.raw {
+            self.remember(&before)?;
+            return commit(before.entries);
+        }
+        let next = UserPathSnapshot {
+            entries: split_path(&raw),
+            hash: path_hash(&raw),
+            raw,
+            value_type: before.value_type,
+        };
+        write(&next)?;
+        let result = (|| {
+            if read()? != next {
                 return Err(PortError::Platform(
-                    "user PATH changed outside MEnv; refusing to overwrite it".to_owned(),
+                    "user PATH read-back did not match the requested lease".into(),
                 ));
             }
+            notify()?;
+            self.remember(&next)?;
+            commit(next.entries.clone())
+        })();
+        if let Err(error) = result {
+            // Do not undo an external edit made after our own registry write.
+            if read()? == next {
+                write(&before)?;
+                if read()? != before {
+                    return Err(PortError::Platform(format!(
+                        "{error}; user PATH rollback did not match"
+                    )));
+                }
+                self.remember(&before)?;
+                notify().map_err(|rollback| {
+                    PortError::Platform(format!(
+                        "{error}; user PATH restored but notification failed: {rollback}"
+                    ))
+                })?;
+            }
+            return Err(error);
         }
         Ok(())
     }
 
     fn mutate(&self, lease: &PathLease, enabled: bool) -> Result<(), PortError> {
-        let shim = self.validate_lease(lease)?;
-        let shim_manager = ShimManager::new(self.shim_directory.clone())?;
-        let target = lease
-            .target_executable
-            .clone()
-            .map(|executable_path| ShimTarget {
-                runtime_id: lease.lease_id.clone(),
-                executable_path,
-            });
-
-        // Publish the shim before PATH points at it. If PATH mutation fails,
-        // remove the newly-created shim so a partial activation is not left.
+        self.validate_directory(&lease.shim_directory)?;
+        if lease.lease_id.trim().is_empty() {
+            return Err(PortError::InvalidPath("PATH lease id is empty".to_owned()));
+        }
+        let Some(executable_path) = lease.target_executable.as_ref() else {
+            return self.update_path(enabled, |_| Ok(()));
+        };
+        let manager = ShimManager::new(&self.shim_directory)?;
         if enabled {
-            if let Some(target) = target.as_ref() {
-                shim_manager.activate_php(target.clone())?;
-            }
-        }
-
-        let path_result = (|| {
-            let before = self.read_snapshot()?;
-            self.check_expected(&before)?;
-            let next_raw = merge_app_owned_entry(&before.raw, Path::new(&shim), enabled)?;
-            let next = UserPathSnapshot {
-                entries: split_path(&next_raw),
-                hash: path_hash(&next_raw),
-                raw: next_raw,
-                value_type: before.value_type,
+            let target = ShimTarget {
+                runtime_id: lease.lease_id.clone(),
+                executable_path: executable_path.clone(),
             };
-            self.write_snapshot(&next)?;
-            let after = self.read_snapshot()?;
-            if after.raw != next.raw || after.hash != next.hash {
-                return Err(PortError::Platform(
-                    "user PATH read-back did not match the requested lease".to_owned(),
-                ));
-            }
-            self.remember(&after)?;
-            notify_environment_change()
-        })();
-
-        if let Err(error) = path_result {
-            if enabled && target.is_some() {
-                let _ = shim_manager
-                    .deactivate_php(target.as_ref().map(|item| item.executable_path.as_path()));
-            }
-            return Err(error);
+            manager.update_default(Some(&target), None, || self.update_path(true, |_| Ok(())))
+        } else {
+            manager.update_default(None, Some(executable_path), || {
+                self.update_path(false, |_| Ok(()))
+            })
         }
-
-        if !enabled {
-            if let Some(target) = target.as_ref() {
-                shim_manager.deactivate_php(Some(target.executable_path.as_path()))?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -441,6 +470,23 @@ impl UserPathStore for WindowsUserPathStore {
 
     fn remove_lease(&self, lease: &PathLease) -> Result<(), PortError> {
         self.mutate(lease, false)
+    }
+
+    fn sync_php_commands(
+        &self,
+        shim_directory: &Path,
+        before: &BTreeMap<String, PathBuf>,
+        after: &BTreeMap<String, PathBuf>,
+        migration_plan: Option<&str>,
+        commit: &mut dyn FnMut(Vec<String>) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        self.validate_directory(shim_directory)?;
+        ShimManager::new(&self.shim_directory)?.sync_php_commands(
+            before,
+            after,
+            migration_plan,
+            || self.update_path(!after.is_empty(), commit),
+        )
     }
 }
 
@@ -481,6 +527,123 @@ mod tests {
     use super::*;
 
     #[test]
+    fn php_commands_refuse_a_foreign_bin_before_accessing_path() {
+        let store = WindowsUserPathStore::new(r"C:\MEnv\bin").unwrap();
+        let commands = std::collections::BTreeMap::new();
+        assert!(matches!(
+            store.sync_php_commands(
+                Path::new(r"C:\other\bin"),
+                &commands,
+                &commands,
+                None,
+                &mut |_| panic!("foreign directory")
+            ),
+            Err(PortError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn shared_bin_preserves_precedence_and_rolls_back_failed_path_changes() {
+        use std::cell::RefCell;
+        let store = WindowsUserPathStore::new(r"C:\MEnv\bin").unwrap();
+        let initial = UserPathSnapshot {
+            entries: split_path(r"C:\Tools"),
+            raw: r"C:\Tools".into(),
+            hash: path_hash(r"C:\Tools"),
+            value_type: PathValueType::Sz,
+        };
+        let current = RefCell::new(initial.clone());
+        let read = || Ok(current.borrow().clone());
+        let write = |next: &UserPathSnapshot| {
+            *current.borrow_mut() = next.clone();
+            Ok(())
+        };
+        let failure = || Err(PortError::Platform("broadcast failed".into()));
+        assert!(store
+            .update_path_with(true, read, write, failure, |_| panic!("broadcast failed"))
+            .is_err());
+        assert_eq!(*current.borrow(), initial);
+        store
+            .update_path_with(true, read, write, || Ok(()), |_| Ok(()))
+            .unwrap();
+        assert_eq!(current.borrow().raw, r"C:\MEnv\bin;C:\Tools");
+        let unchanged = store.update_path_with(
+            true,
+            read,
+            |_| panic!("no change"),
+            || panic!("no change"),
+            |entries| {
+                assert_eq!(entries, current.borrow().entries);
+                Err(PortError::Platform("SQLite save failed".into()))
+            },
+        );
+        assert_eq!(
+            unchanged,
+            Err(PortError::Platform("SQLite save failed".into()))
+        );
+        store
+            .update_path_with(false, read, write, || Ok(()), |_| Ok(()))
+            .unwrap();
+        assert_eq!(*current.borrow(), initial);
+        current.borrow_mut().raw = "external".into();
+        assert!(store
+            .update_path_with(
+                true,
+                read,
+                |_| panic!("conflict"),
+                || panic!("conflict"),
+                |_| panic!("conflict")
+            )
+            .is_err());
+        assert_eq!(current.borrow().raw, "external");
+        let bin = store.shim_directory();
+        assert_eq!(
+            merge_app_owned_entry("", bin, true).unwrap(),
+            r"C:\MEnv\bin"
+        );
+        assert_eq!(
+            merge_app_owned_entry(r"C:\Tools;C:\MEnv\bin;c:/menv/bin", bin, true).unwrap(),
+            r"C:\MEnv\bin;C:\Tools"
+        );
+        assert!(merge_app_owned_entry("", Path::new(r"C:\bad;D:\other"), true).is_err());
+    }
+
+    #[test]
+    fn user_path_concurrent_type_or_value_changes_are_never_overwritten() {
+        use std::cell::RefCell;
+        let store = WindowsUserPathStore::new(r"C:\MEnv\bin").unwrap();
+        let initial = UserPathSnapshot {
+            entries: split_path(r"C:\Tools"),
+            raw: r"C:\Tools".into(),
+            hash: path_hash(r"C:\Tools"),
+            value_type: PathValueType::Sz,
+        };
+        store.remember(&initial).unwrap();
+        let mut external = initial.clone();
+        external.value_type = PathValueType::ExpandSz;
+        assert!(store.check_expected(&external).is_err());
+        let current = RefCell::new(initial);
+        store
+            .update_path_with(
+                true,
+                || Ok(current.borrow().clone()),
+                |_| {
+                    let mut value = current.borrow_mut();
+                    assert_ne!(
+                        *value, external,
+                        "must not roll back over an external write"
+                    );
+                    *value = external.clone();
+                    Ok(())
+                },
+                || panic!("conflict"),
+                |_| panic!("conflict"),
+            )
+            .unwrap_err();
+        assert_eq!(*current.borrow(), external);
+    }
+
+    #[test]
     fn app_lease_preserves_external_entries_and_adds_one_shim() {
         let raw = r"C:\Windows\System32;C:\Tools;";
         let merged = merge_app_owned_entry(
@@ -489,7 +652,10 @@ mod tests {
             true,
         )
         .expect("merge succeeds");
-        assert!(merged.starts_with(r"C:\Windows\System32;C:\Tools;"));
+        assert_eq!(
+            merged,
+            r"C:\Users\demo\AppData\Local\cxszn-menv\bin;C:\Windows\System32;C:\Tools;"
+        );
         assert_eq!(merged.matches("cxszn-menv\\bin").count(), 1);
     }
 

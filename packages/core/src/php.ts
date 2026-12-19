@@ -109,7 +109,7 @@ function supportedPhp(version: string | null): boolean {
   const [majorText, minorText] = version.split('.');
   const major = Number(majorText);
   const minor = Number(minorText);
-  return (major === 5 && minor === 6) || (major === 7 && minor <= 4) || (major === 8 && minor <= 5);
+  return (major === 5 && minor === 6) || (major === 7 && minor <= 4) || (major === 8 && minor <= 6);
 }
 
 function runtimeId(path: string): string {
@@ -168,7 +168,7 @@ export async function probePhpExecutable(
   } else if (!version) {
     diagnostics.push('PHP version could not be parsed from probe output.');
   } else if (availability === 'unsupported') {
-    diagnostics.push('This PHP version is outside the supported 5.6–8.5 range.');
+    diagnostics.push('This PHP version is outside the supported 5.6–8.6 range.');
   }
 
   if (probeOutput.exitCode === 0 && version) {

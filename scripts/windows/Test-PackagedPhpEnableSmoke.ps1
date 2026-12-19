@@ -40,7 +40,7 @@ try {
     $result.install_exit = $installer.ExitCode
     if ($installer.ExitCode -ne 0) { throw "Installer exited with code $($installer.ExitCode)." }
 
-    $executable = Join-Path $installRoot 'cxszn-menv.exe'
+    $executable = Join-Path $installRoot 'bin\cxszn-menv.exe'
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Installed executable was not found: $executable"
     }

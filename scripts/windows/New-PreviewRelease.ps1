@@ -17,9 +17,11 @@ if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Commit reviewed sources before pack
 $releaseRoot = Join-Path $root 'target/x86_64-pc-windows-msvc/release'
 $installerName = "cxszn_menv_${version}_x64-setup.exe"
 $sources = @{
-    'cxszn-menv.exe' = (Join-Path $releaseRoot 'cxszn-menv.exe')
-    'README.zh-CN.md' = (Join-Path $root 'docs/windows-preview.zh-CN.md')
-    'THIRD-PARTY-NOTICES.md' = (Join-Path $root 'THIRD-PARTY-NOTICES.md')
+    'MEnv.exe' = (Join-Path $releaseRoot 'MEnv.exe')
+    'bin/cxszn-menv.exe' = (Join-Path $releaseRoot 'cxszn-menv.exe')
+    'docs/README.zh-CN.md' = (Join-Path $root 'docs/README.zh-CN.md')
+    'docs/windows-preview.zh-CN.md' = (Join-Path $root 'docs/windows-preview.zh-CN.md')
+    'docs/THIRD-PARTY-NOTICES.md' = (Join-Path $root 'THIRD-PARTY-NOTICES.md')
 }
 $installerSource = Join-Path $releaseRoot "bundle/nsis/$installerName"
 foreach ($source in @($sources.Values) + @($installerSource)) {
@@ -30,6 +32,7 @@ $zipRoot = Join-Path $output 'zip-content'
 $folderName = "cxszn_menv-${version}-windows-x64"
 $bundleRoot = Join-Path $zipRoot $folderName
 New-Item -ItemType Directory -Path $bundleRoot | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $bundleRoot 'bin'), (Join-Path $bundleRoot 'docs') | Out-Null
 foreach ($name in $sources.Keys) { Copy-Item -LiteralPath $sources[$name] -Destination (Join-Path $bundleRoot $name) }
 Copy-Item -LiteralPath $installerSource -Destination (Join-Path $output $installerName)
 $files = foreach ($name in ($sources.Keys | Sort-Object)) {
@@ -39,16 +42,16 @@ $files = foreach ($name in ($sources.Keys | Sort-Object)) {
 $build = [ordered]@{
     product = 'cxszn_menv'; version = $version; source_commit = $commit.Trim()
     target = 'x86_64-pc-windows-msvc'; prerelease = $true; signed = $false
-    executable_authenticode = (Get-AuthenticodeSignature -LiteralPath (Join-Path $bundleRoot 'cxszn-menv.exe')).Status.ToString()
+    executable_authenticode = (Get-AuthenticodeSignature -LiteralPath (Join-Path $bundleRoot 'MEnv.exe')).Status.ToString()
     data_mode = 'current-user LOCALAPPDATA; not a portable data profile'; files = @($files)
 }
-$build | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $bundleRoot 'build-info.json') -Encoding utf8
+$build | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $bundleRoot 'docs/build-info.json') -Encoding utf8
 $zipName = "cxszn_menv_${version}_windows-x64.zip"
 $zipPath = Join-Path $output $zipName
 [IO.Compression.ZipFile]::CreateFromDirectory($zipRoot, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
 $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
-    $expected = @($sources.Keys) + @('build-info.json')
+    $expected = @($sources.Keys) + @('docs/build-info.json')
     if ($archive.Entries.Count -ne $expected.Count) { throw 'ZIP contains unexpected entries.' }
     foreach ($name in $expected) {
         $entry = $archive.GetEntry("$folderName/$name")

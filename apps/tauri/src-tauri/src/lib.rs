@@ -18,14 +18,36 @@ mod php_install_plan_cancel_tests;
 use php_install_plan::{
     cancel_php_install_plan_in_store, persist_php_install_plans_in_store,
     prepare_php_install_apply_in_store, read_php_install_plans_from_store,
-    reusable_php_install_plan,
+    reusable_php_install_plan, InstallPlanCatalog,
 };
+#[cfg(all(test, windows))]
+mod local_ini_live_tests;
 #[cfg(windows)]
 mod php_catalog_inventory;
 #[cfg(windows)]
+mod php_files;
+#[cfg(windows)]
 mod php_ini_backup;
 #[cfg(windows)]
-use php_ini_backup::{apply_confirmed_backup, bind_backup_source, PhpIniBackupInfo};
+mod php_project_ini;
+#[cfg(windows)]
+mod php_upgrade;
+#[cfg(windows)]
+mod web_server;
+#[cfg(windows)]
+mod website;
+#[cfg(windows)]
+mod website_project;
+#[cfg(windows)]
+use cxszn_menv_core::application::{
+    BackupSourceBinding, IniSaveOptions, PhpIniResult, PhpIniSaveInfo,
+};
+#[cfg(windows)]
+use cxszn_menv_core::{domain::PhpIniProject, ports::PhpIniStore};
+#[cfg(windows)]
+use php_ini_backup::{
+    apply_confirmed_backup, bind_backup_source, PhpIniBackupInfo, WindowsPhpIniBackupStore,
+};
 
 use cxszn_menv_core::{
     application::{
@@ -37,8 +59,7 @@ use cxszn_menv_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
 #[cfg(windows)]
 use std::io::Write;
 #[cfg(windows)]
@@ -58,9 +79,7 @@ pub struct AppState {
     #[cfg(windows)]
     php_install_io_lock: Arc<Mutex<()>>,
     #[cfg(windows)]
-    terminal_sessions: Arc<Mutex<HashMap<String, cxszn_menv_core::windows::conpty::ConptySession>>>,
-    #[cfg(windows)]
-    php_servers: Arc<Mutex<HashMap<String, PhpServerRecord>>>,
+    php_servers: Arc<Mutex<web_server::LocalServers>>,
 }
 
 #[cfg(windows)]
@@ -128,6 +147,7 @@ fn summarize_php_install_plans(
     plans: &HashMap<String, PhpInstallPlanRecord>,
     artifacts: &[cxszn_menv_core::windows::PhpArtifactSummary],
     now: u64,
+    location: &InstallPlanCatalog,
 ) -> Vec<PhpInstallPlanSummary> {
     let mut summaries = plans
         .values()
@@ -135,6 +155,7 @@ fn summarize_php_install_plans(
             record.status != PhpInstallPlanStatus::Cancelled
                 && record.result.is_none()
                 && record.plan.expires_at_epoch_seconds > now
+                && location.validate(record).is_ok()
         })
         .filter_map(|record| {
             let artifact = artifacts
@@ -162,97 +183,9 @@ impl Default for AppState {
             #[cfg(windows)]
             php_install_io_lock: Arc::new(Mutex::new(())),
             #[cfg(windows)]
-            terminal_sessions: Arc::new(Mutex::new(HashMap::new())),
-            #[cfg(windows)]
-            php_servers: Arc::new(Mutex::new(HashMap::new())),
+            php_servers: Arc::default(),
         }
     }
-}
-
-#[cfg(windows)]
-impl Drop for AppState {
-    fn drop(&mut self) {
-        if let Ok(mut servers) = self.php_servers.lock() {
-            for server in servers.values_mut() {
-                if server.child.try_wait().ok().flatten().is_none() {
-                    let _ = server.child.kill();
-                }
-                let _ = server.child.wait();
-            }
-            servers.clear();
-        }
-    }
-}
-
-#[cfg(windows)]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TerminalStartRequest {
-    cwd: Option<String>,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TerminalStartResult {
-    session_id: String,
-    cwd: String,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TerminalEventPayload {
-    kind: String,
-    text: Option<String>,
-    code: Option<String>,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PhpIniResult {
-    runtime_id: String,
-    path: Option<String>,
-    content: Option<String>,
-    truncated: bool,
-}
-
-#[cfg(windows)]
-struct PhpServerRecord {
-    child: std::process::Child,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PhpServerStartRequest {
-    runtime_id: String,
-    docroot: String,
-    host: String,
-    port: u16,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PhpServerInfo {
-    server_id: String,
-    runtime_id: String,
-    docroot: String,
-    endpoint: String,
-    log_path: String,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WebServerDiagnostic {
-    server: String,
-    detected: bool,
-    config_paths: Vec<String>,
-    php_references: Vec<String>,
-    warnings: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -261,10 +194,15 @@ struct WebServerDiagnostic {
 struct InstallJournalLine {
     stage: String,
     managed_directory: String,
+    plan_id: Option<String>,
+    file_name: Option<String>,
+    expected_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct ErrorPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_id: Option<String>,
     code: String,
     message: String,
     retryable: bool,
@@ -329,9 +267,17 @@ fn load_native_environment_state(
 fn recover_php_install_journals(
     service: &cxszn_menv_core::DefaultService,
 ) -> Result<(), ApplicationError> {
-    let root = current_data_root()?.join("operations").join("php");
-    let managed_root = current_data_root()?.join("versions").join("php");
-    recover_php_install_journals_at(service, &root, &managed_root)
+    let data_root = current_data_root()?;
+    let root = data_root.join("operations").join("php");
+    let managed_root = data_root.join("versions").join("php");
+    let location = InstallPlanCatalog::current().ok();
+    let store = cxszn_menv_core::windows::SqliteEnvironmentStore::default_for_current_user();
+    recover_php_install_journals_at(
+        service,
+        &root,
+        &managed_root,
+        location.as_ref().map(|location| (location, &store)),
+    )
 }
 
 #[cfg(windows)]
@@ -339,60 +285,177 @@ fn recover_php_install_journals_at(
     service: &cxszn_menv_core::DefaultService,
     root: &Path,
     managed_root: &Path,
+    client: Option<(
+        &InstallPlanCatalog,
+        &cxszn_menv_core::windows::SqliteEnvironmentStore,
+    )>,
 ) -> Result<(), ApplicationError> {
+    use cxszn_menv_core::domain::{
+        Activation, EnvironmentChangeAction, OperationStatus, Ownership, RuntimeId,
+    };
+
     let mut candidates = Vec::new();
     let mut candidate_keys = HashSet::new();
+    let mut install_plans = None;
+    let snapshot = service.get_environment_state()?;
     for path in collect_php_install_journals(root)? {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(line) = read_install_journal_line(&path) else {
             continue;
         };
-        let Some(line) = content
-            .lines()
-            .rev()
-            .find_map(|value| serde_json::from_str::<InstallJournalLine>(value).ok())
-        else {
-            continue;
-        };
-        if line.stage != "published" && line.stage != "registered" {
+        if line.stage != "published"
+            || line.plan_id.as_ref().is_some_and(|id| {
+                snapshot
+                    .operations
+                    .iter()
+                    .any(|operation| &operation.plan_id == id)
+            })
+        {
             continue;
         }
-        let Some(executable) =
-            safe_recovery_entrypoint(Path::new(&line.managed_directory), managed_root)
-        else {
+        let directory = Path::new(&line.managed_directory);
+        let legacy =
+            safe_recovery_entrypoint(directory, managed_root, false).map(|path| (path, None));
+        let Some((executable, plan)) = legacy.or_else(|| {
+            let plan_id = line.plan_id.as_deref()?;
+            Uuid::parse_str(plan_id).ok()?;
+            let (location, store) = client?;
+            let client_php_root = location.client_root.join("env").join("php");
+            let executable = safe_recovery_entrypoint(directory, &client_php_root, true)?;
+            let plans = install_plans
+                .get_or_insert_with(|| read_php_install_plans_from_store(store).ok())
+                .as_ref()?;
+            let record = plans.get(plan_id)?;
+            if record.result.is_some()
+                || record.status != PhpInstallPlanStatus::Started
+                || record.spec.journal_path.as_deref() != Some(path.as_path())
+                || location.validate(record).is_err()
+                || !has_published_install(&record.spec, plan_id)
+                || snapshot.operations.iter().any(|operation| {
+                    operation.idempotency_key == record.plan.request.idempotency_key
+                })
+            {
+                return None;
+            }
+            Some((executable, Some(record.plan.clone())))
+        }) else {
             continue;
         };
+        // Legacy journal entries have no plan id to correlate with their terminal operation.
+        if plan.is_none()
+            && RuntimeId::windows_php(&executable.to_string_lossy())
+                .ok()
+                .is_some_and(|id| {
+                    snapshot.operations.iter().any(|operation| {
+                        (operation.status == OperationStatus::Succeeded
+                            || operation.php_cleanup.is_some())
+                            && (operation.runtime_id == id
+                                || operation.previous_runtime_id.as_ref() == Some(&id))
+                            && matches!(
+                                operation.action,
+                                EnvironmentChangeAction::Install
+                                    | EnvironmentChangeAction::Migrate
+                                    | EnvironmentChangeAction::Uninstall
+                            )
+                    })
+                })
+        {
+            continue;
+        }
         let key = executable.to_string_lossy().to_ascii_lowercase();
         if candidate_keys.insert(key) {
-            candidates.push(executable);
+            candidates.push((executable, plan));
         }
     }
-    let snapshot = service.get_environment_state()?;
-    candidates.retain(|executable| {
+    candidates.retain(|(executable, plan)| {
         !snapshot.runtimes.iter().any(|runtime| {
             runtime
                 .executable_path
                 .eq_ignore_ascii_case(&executable.to_string_lossy())
-                && runtime.availability == cxszn_menv_core::domain::Availability::Managed
+                && match runtime.ownership {
+                    Ownership::Managed => plan.is_none(),
+                    Ownership::Manual => true,
+                    Ownership::DetectedUnmanaged => runtime.activation != Activation::Disabled,
+                }
         })
     });
     if candidates.is_empty() {
         return Ok(());
     }
-    let snapshot = cxszn_menv_core::scan_php(service)?;
-    for executable in candidates {
-        if snapshot.runtimes.iter().any(|runtime| {
+    let snapshot = if candidates.iter().any(|(executable, _)| {
+        !snapshot.runtimes.iter().any(|runtime| {
+            runtime.ownership == Ownership::Managed
+                && runtime
+                    .executable_path
+                    .eq_ignore_ascii_case(&executable.to_string_lossy())
+        })
+    }) {
+        cxszn_menv_core::scan_php(service)?
+    } else {
+        snapshot
+    };
+    for (executable, plan) in candidates {
+        let Some(runtime) = snapshot.runtimes.iter().find(|runtime| {
             runtime
                 .executable_path
                 .eq_ignore_ascii_case(&executable.to_string_lossy())
-                && runtime.availability == cxszn_menv_core::domain::Availability::Managed
-        }) {
+        }) else {
             continue;
+        };
+        match runtime.ownership {
+            Ownership::Managed => {}
+            Ownership::DetectedUnmanaged
+                if runtime.activation == Activation::Disabled && executable.is_file() =>
+            {
+                service.mark_managed_runtime_disabled(&executable)?;
+            }
+            _ => continue,
         }
-        if executable.is_file() {
-            let _ = service.mark_managed_runtime_disabled(&executable)?;
+        if let Some(plan) = plan {
+            service.record_install_operation(
+                &executable,
+                &plan.plan_id,
+                &plan.request.idempotency_key,
+            )?;
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn read_install_journal_line(path: &Path) -> Option<InstallJournalLine> {
+    cxszn_menv_core::windows::php_ini::ensure_no_reparse(path, false).ok()?;
+    if !metadata_is_regular_file(path) {
+        return None;
+    }
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .rev()
+        .find_map(|value| serde_json::from_str(value).ok())
+}
+
+#[cfg(windows)]
+fn has_published_install(
+    spec: &cxszn_menv_core::windows::install::PhpArtifactInstallSpec,
+    plan_id: &str,
+) -> bool {
+    let Some(line) = spec
+        .journal_path
+        .as_deref()
+        .and_then(read_install_journal_line)
+    else {
+        return false;
+    };
+    let executable = spec.managed_directory.join(&spec.entrypoint);
+    line.stage == "published"
+        && line.plan_id.as_deref() == Some(plan_id)
+        && line.file_name.as_deref() == Some(&spec.file_name)
+        && line.expected_sha256.as_deref() == Some(&spec.expected_sha256)
+        && line
+            .managed_directory
+            .eq_ignore_ascii_case(&spec.managed_directory.to_string_lossy())
+        && metadata_is_regular_file(&executable)
+        && cxszn_menv_core::windows::php_ini::ensure_no_reparse(&executable, false).is_ok()
 }
 
 /// Discover root-level and one-level-per-version PHP journals without
@@ -401,6 +464,7 @@ fn recover_php_install_journals_at(
 /// journal directly under `operations\php`, so both layouts remain readable.
 #[cfg(windows)]
 fn collect_php_install_journals(root: &Path) -> Result<Vec<PathBuf>, ApplicationError> {
+    cxszn_menv_core::windows::php_ini::ensure_no_reparse(root, true)?;
     let metadata = match std::fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -478,12 +542,15 @@ fn safe_journal_metadata(metadata: &std::fs::Metadata) -> bool {
 /// remain untrusted after tampering or a partial disk write, so recovery must
 /// fail closed instead of following a junction into a user-supplied location.
 #[cfg(windows)]
-fn safe_recovery_entrypoint(managed_directory: &Path, managed_root: &Path) -> Option<PathBuf> {
-    let managed_directory =
-        cxszn_menv_core::windows::validate_local_windows_path(managed_directory)
-            .ok()
-            .map(PathBuf::from)?;
-    let managed_root = cxszn_menv_core::windows::validate_local_windows_path(managed_root)
+fn safe_recovery_entrypoint(
+    managed_directory: &Path,
+    managed_root: &Path,
+    client_layout: bool,
+) -> Option<PathBuf> {
+    let managed_directory = cxszn_menv_core::windows::php_ini::local_path(managed_directory)
+        .ok()
+        .map(PathBuf::from)?;
+    let managed_root = cxszn_menv_core::windows::php_ini::local_path(managed_root)
         .ok()
         .map(PathBuf::from)?;
     let root_key = managed_root
@@ -492,34 +559,17 @@ fn safe_recovery_entrypoint(managed_directory: &Path, managed_root: &Path) -> Op
         .to_ascii_lowercase();
     let directory_key = managed_directory.to_string_lossy().to_ascii_lowercase();
     let root_prefix = format!("{root_key}\\");
-    if !directory_key.starts_with(&root_prefix) {
+    let mut relative = directory_key.strip_prefix(&root_prefix)?.split('\\');
+    if !cxszn_menv_core::windows::catalog::is_full_php_version(relative.next()?)
+        || (!client_layout && relative.next() != Some("x86_64"))
+        || relative.next().is_some()
+    {
         return None;
     }
 
     let entrypoint = managed_directory.join("php.exe");
-    let entrypoint_key = entrypoint.to_string_lossy().to_ascii_lowercase();
-    if !entrypoint_key.starts_with(&root_prefix) {
-        return None;
-    }
-    let mut current = entrypoint.as_path();
-    loop {
-        let metadata = std::fs::symlink_metadata(current).ok()?;
-        if metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0 {
-            return None;
-        }
-        if current
-            .to_string_lossy()
-            .trim_end_matches('\\')
-            .eq_ignore_ascii_case(&root_key)
-        {
-            break;
-        }
-        current = current.parent()?;
-    }
-    if !metadata_is_regular_file(&entrypoint) {
-        return None;
-    }
-    Some(entrypoint)
+    cxszn_menv_core::windows::php_ini::ensure_no_reparse(&entrypoint, false).ok()?;
+    metadata_is_regular_file(&entrypoint).then_some(entrypoint)
 }
 
 #[cfg(windows)]
@@ -588,6 +638,11 @@ fn plan_php_path_registration(
             expires_at_epoch_seconds: created_at + 300,
             snapshot_hash: snapshot_hash(&snapshot)?,
             backup_source: None,
+            ini_save: None,
+            php_commands: None,
+            php_upgrade: None,
+            php_site: None,
+            php_files: None,
         };
         plan.plan_hash = registration_plan_hash(&plan, &runtime)?;
         let _process_operation_lock = acquire_runtime_operation_lock()?;
@@ -712,59 +767,151 @@ fn apply_php_path_registration(
         .unwrap_or_else(Envelope::failure)
 }
 
-/// Read the selected PHP configuration without writing or executing it.
+#[cfg(windows)]
+fn ini_store(
+    state: &AppState,
+    runtime_id: &str,
+    project: Option<&PhpIniProject>,
+) -> Result<Box<dyn PhpIniStore>, ApplicationError> {
+    let data_root = current_data_root()?;
+    let Some(project) = project else {
+        return Ok(Box::new(WindowsPhpIniBackupStore { data_root }));
+    };
+    let snapshot = state.service.get_environment_state()?;
+    let mut servers = state.servers()?;
+    servers.refresh()?;
+    Ok(Box::new(php_project_ini::project_store(
+        project,
+        runtime_id,
+        &snapshot,
+        &servers,
+        &data_root,
+        &cxszn_menv_core::windows::catalog::client_directory()?,
+    )?))
+}
+
+#[cfg(windows)]
+fn planned_ini_store(
+    state: &AppState,
+    plan: &ChangePlan,
+) -> Result<Box<dyn PhpIniStore>, ApplicationError> {
+    let id = plan
+        .request
+        .runtime_id
+        .as_ref()
+        .ok_or(ApplicationError::MissingRuntimeId)?;
+    let binding = plan
+        .ini_save
+        .as_ref()
+        .ok_or(ApplicationError::PlanTampered)?;
+    ini_store(state, id.as_str(), binding.project.as_ref())
+}
+
 #[cfg(windows)]
 #[tauri::command]
-fn read_php_ini(state: State<'_, AppState>, runtime_id: String) -> Envelope<PhpIniResult> {
-    let result = (|| {
+fn read_php_ini(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    project: Option<PhpIniProject>,
+) -> Envelope<PhpIniResult> {
+    ini_store(&state, &runtime_id, project.as_ref())
+        .and_then(|files| state.service.read_php_ini(&runtime_id, files.as_ref()))
+        .map(Envelope::success)
+        .unwrap_or_else(Envelope::failure)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn open_php_ini_directory(state: State<'_, AppState>, runtime_id: String) -> Envelope<()> {
+    use cxszn_menv_core::windows::{php_ini, web_actions};
+    let result: Result<(), ApplicationError> = (|| {
         let snapshot = state.service.get_environment_state()?;
         let runtime = snapshot
             .runtimes
             .iter()
-            .find(|runtime| runtime.id.as_str() == runtime_id)
+            .find(|r| {
+                r.id.as_str() == runtime_id
+                    && r.family == cxszn_menv_core::domain::RuntimeFamily::Php
+            })
             .ok_or(ApplicationError::RuntimeNotFound)?;
-        if runtime.family != cxszn_menv_core::domain::RuntimeFamily::Php {
-            return Err(ApplicationError::RuntimeFamilyMismatch);
-        }
-        let Some(path) = runtime.ini.path.as_ref() else {
-            return Ok(PhpIniResult {
-                runtime_id,
-                path: None,
-                content: None,
-                truncated: false,
-            });
+        let target = php_ini::version_ini_path(Path::new(&runtime.executable_path))?;
+        let folder = target.parent().ok_or(ApplicationError::RuntimeNotFound)?;
+        web_actions::open_site_directory(folder)?;
+        Ok(())
+    })();
+    result
+        .map(Envelope::success)
+        .unwrap_or_else(Envelope::failure)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn plan_php_ini_save(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    idempotency_key: String,
+    source_path: Option<String>,
+    source_sha256: Option<String>,
+    content: String,
+    options: Option<IniSaveOptions>,
+    project: Option<PhpIniProject>,
+    template_source: Option<BackupSourceBinding>,
+) -> Envelope<ChangePlan> {
+    let result = (|| {
+        let _process_operation_lock = acquire_runtime_operation_lock()?;
+        let source = match (source_path, source_sha256) {
+            (Some(path), Some(sha256)) => Some(BackupSourceBinding { path, sha256 }),
+            (None, None) => None,
+            _ => return Err(ApplicationError::PlanTampered),
         };
-        let normalized =
-            cxszn_menv_core::windows::validate_local_windows_path(PathBuf::from(path).as_path())
-                .map_err(ApplicationError::Port)?;
-        let ini_path = PathBuf::from(&normalized);
-        let metadata = std::fs::symlink_metadata(&ini_path).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                "read php.ini metadata: {error}"
-            )))
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(ApplicationError::Port(
-                cxszn_menv_core::ports::PortError::InvalidPath(
-                    "php.ini must be a regular local file".to_owned(),
-                ),
-            ));
+        let files = ini_store(&state, &runtime_id, project.as_ref())?;
+        let request = ChangeRequest {
+            action: ChangeAction::SaveIni,
+            family: cxszn_menv_core::domain::RuntimeFamily::Php,
+            runtime_id: Some(
+                cxszn_menv_core::domain::RuntimeId::new(runtime_id)
+                    .map_err(|_| ApplicationError::MissingRuntimeId)?,
+            ),
+            target_runtime_id: None,
+            idempotency_key,
+            actor: "desktop-ui".into(),
+        };
+        let plan = state.service.plan_php_ini_save_with_options(
+            request,
+            source,
+            &content,
+            files.as_ref(),
+            options.unwrap_or_default(),
+        )?;
+        if let Some(expected) = template_source {
+            if plan.ini_save.as_ref().and_then(|s| s.template.as_ref()) != Some(&expected) {
+                return Err(ApplicationError::StateChanged);
+            }
         }
-        const MAX_INI_BYTES: u64 = 512 * 1024;
-        let bytes = std::fs::read(&ini_path).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                "read php.ini: {error}"
-            )))
-        })?;
-        let truncated = bytes.len() as u64 > MAX_INI_BYTES;
-        let content =
-            String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_INI_BYTES as usize)]).into_owned();
-        Ok(PhpIniResult {
-            runtime_id,
-            path: Some(normalized),
-            content: Some(content),
-            truncated,
-        })
+        Ok(plan)
+    })();
+    result
+        .map(Envelope::success)
+        .unwrap_or_else(Envelope::failure)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn apply_php_ini_save(
+    state: State<'_, AppState>,
+    plan: ChangePlan,
+    confirmation_token: Option<ConfirmationToken>,
+    content: String,
+) -> Envelope<PhpIniSaveInfo> {
+    let result = (|| {
+        let _process_operation_lock = acquire_runtime_operation_lock()?;
+        state.service.apply_php_ini_save(
+            &plan,
+            confirmation_token.as_ref(),
+            &content,
+            planned_ini_store(&state, &plan)?.as_ref(),
+        )
     })();
     result
         .map(Envelope::success)
@@ -786,461 +933,6 @@ fn apply_php_ini_backup(
             confirmation_token.as_ref(),
             &current_data_root()?,
         )
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-/// Start the fixed PHP built-in server on loopback with an absolute docroot.
-#[cfg(windows)]
-#[tauri::command]
-fn php_server_start(
-    state: State<'_, AppState>,
-    request: PhpServerStartRequest,
-) -> Envelope<PhpServerInfo> {
-    let result = (|| {
-        if request.host != "127.0.0.1" && request.host != "localhost" {
-            return Err(ApplicationError::Port(
-                cxszn_menv_core::ports::PortError::InvalidPath(
-                    "PHP built-in server only accepts loopback host".to_owned(),
-                ),
-            ));
-        }
-        if !(1024..=65535).contains(&request.port) {
-            return Err(ApplicationError::Port(
-                cxszn_menv_core::ports::PortError::InvalidPath(
-                    "PHP server port must be between 1024 and 65535".to_owned(),
-                ),
-            ));
-        }
-        let snapshot = state.service.get_environment_state()?;
-        let runtime = snapshot
-            .runtimes
-            .iter()
-            .find(|runtime| runtime.id.as_str() == request.runtime_id)
-            .ok_or(ApplicationError::RuntimeNotFound)?;
-        if runtime.family != cxszn_menv_core::domain::RuntimeFamily::Php {
-            return Err(ApplicationError::RuntimeFamilyMismatch);
-        }
-        let executable = PathBuf::from(cxszn_menv_core::windows::validate_local_windows_path(
-            PathBuf::from(&runtime.executable_path).as_path(),
-        )?);
-        let docroot = PathBuf::from(cxszn_menv_core::windows::validate_local_windows_path(
-            PathBuf::from(&request.docroot).as_path(),
-        )?);
-        let metadata = std::fs::symlink_metadata(&docroot).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                "read PHP docroot: {error}"
-            )))
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(ApplicationError::Port(
-                cxszn_menv_core::ports::PortError::InvalidPath(
-                    "PHP docroot must be a regular local directory".to_owned(),
-                ),
-            ));
-        }
-        let server_id = Uuid::new_v4().to_string();
-        let log_dir = current_data_root()?.join("logs").join("php-server");
-        std::fs::create_dir_all(&log_dir).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                "create PHP server log directory: {error}"
-            )))
-        })?;
-        let log_path = log_dir.join(format!("{server_id}.log"));
-        let log_file = std::fs::File::create(&log_path).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                "create PHP server log: {error}"
-            )))
-        })?;
-        let endpoint = format!("127.0.0.1:{}", request.port);
-        let child = std::process::Command::new(&executable)
-            .args(["-n", "-S", &endpoint, "-t", &docroot.to_string_lossy()])
-            .current_dir(&docroot)
-            .stdin(std::process::Stdio::null())
-            .stdout(log_file.try_clone().map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                    "clone PHP server log: {error}"
-                )))
-            })?)
-            .stderr(log_file)
-            .spawn()
-            .map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                    "start PHP built-in server: {error}"
-                )))
-            })?;
-        let info = PhpServerInfo {
-            server_id: server_id.clone(),
-            runtime_id: request.runtime_id.clone(),
-            docroot: docroot.to_string_lossy().replace('/', "\\"),
-            endpoint,
-            log_path: log_path.to_string_lossy().replace('/', "\\"),
-        };
-        state
-            .php_servers
-            .lock()
-            .map_err(|_| poisoned_lock("PHP servers"))?
-            .insert(server_id, PhpServerRecord { child });
-        Ok(info)
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-#[cfg(windows)]
-#[tauri::command]
-fn php_server_stop(state: State<'_, AppState>, server_id: String) -> Envelope<()> {
-    let result = (|| {
-        let mut servers = state
-            .php_servers
-            .lock()
-            .map_err(|_| poisoned_lock("PHP servers"))?;
-        let mut server = servers.remove(&server_id).ok_or_else(|| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                "PHP server was not found".to_owned(),
-            ))
-        })?;
-        if server
-            .child
-            .try_wait()
-            .map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                    "check PHP server: {error}"
-                )))
-            })?
-            .is_none()
-        {
-            let _ = server.child.kill();
-        }
-        let _ = server.child.wait();
-        Ok(())
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-#[cfg(windows)]
-#[tauri::command]
-fn php_server_status(state: State<'_, AppState>, server_id: String) -> Envelope<bool> {
-    let result = (|| {
-        let mut servers = state
-            .php_servers
-            .lock()
-            .map_err(|_| poisoned_lock("PHP servers"))?;
-        let Some(server) = servers.get_mut(&server_id) else {
-            return Ok(false);
-        };
-        if server
-            .child
-            .try_wait()
-            .map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                    "check PHP server: {error}"
-                )))
-            })?
-            .is_some()
-        {
-            servers.remove(&server_id);
-            return Ok(false);
-        }
-        Ok(true)
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-/// Inspect fixed local IIS/Apache/Nginx configuration locations without
-/// changing or restarting any external service.
-#[cfg(windows)]
-#[tauri::command]
-fn diagnose_web_servers() -> Envelope<Vec<WebServerDiagnostic>> {
-    let result = (|| {
-        let system_root = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let mut candidates = vec![
-            (
-                "IIS".to_owned(),
-                vec![system_root
-                    .join("System32")
-                    .join("inetsrv")
-                    .join("config")
-                    .join("applicationHost.config")],
-            ),
-            (
-                "Apache".to_owned(),
-                vec![PathBuf::from(r"C:\Apache24\conf\httpd.conf")],
-            ),
-            (
-                "Nginx".to_owned(),
-                vec![PathBuf::from(r"C:\nginx\conf\nginx.conf")],
-            ),
-        ];
-        for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(variable).map(PathBuf::from) {
-                candidates[1]
-                    .1
-                    .push(root.join("Apache24").join("conf").join("httpd.conf"));
-                candidates[2]
-                    .1
-                    .push(root.join("nginx").join("conf").join("nginx.conf"));
-            }
-        }
-        let mut results = Vec::new();
-        for (server, paths) in candidates {
-            let existing = paths
-                .into_iter()
-                .filter(|path| path.is_file())
-                .collect::<Vec<_>>();
-            let mut references = Vec::new();
-            let mut warnings = Vec::new();
-            for path in &existing {
-                let bytes = std::fs::read(path).map_err(|error| {
-                    ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                        "read {server} config: {error}"
-                    )))
-                })?;
-                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(512 * 1024)]);
-                for line in text.lines().filter(|line| {
-                    let lower = line.to_ascii_lowercase();
-                    lower.contains("php") || lower.contains("fastcgi")
-                }) {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() && !references.iter().any(|item| item == trimmed) {
-                        references.push(trimmed.to_owned());
-                    }
-                }
-                if bytes.len() > 512 * 1024 {
-                    warnings.push(format!(
-                        "{} config exceeds the 512 KiB inspection limit",
-                        server
-                    ));
-                }
-            }
-            if !existing.is_empty() && references.is_empty() {
-                warnings
-                    .push("config was found, but no PHP/FastCGI reference was detected".to_owned());
-            }
-            results.push(WebServerDiagnostic {
-                server,
-                detected: !existing.is_empty(),
-                config_paths: existing
-                    .into_iter()
-                    .map(|path| path.to_string_lossy().replace('/', "\\"))
-                    .collect(),
-                php_references: references,
-                warnings,
-            });
-        }
-        Ok(results)
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-/// Start a fixed Windows PowerShell session through the shared ConPTY adapter.
-/// The caller can choose only the working directory; executable and argv stay
-/// application-owned so this command is not an arbitrary shell launcher.
-#[cfg(windows)]
-#[tauri::command]
-fn terminal_start(
-    state: State<'_, AppState>,
-    request: TerminalStartRequest,
-) -> Envelope<TerminalStartResult> {
-    let result = (|| {
-        let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                "SystemRoot is not available".to_owned(),
-            ))
-        })?;
-        let executable = PathBuf::from(system_root)
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
-        let cwd = request
-            .cwd
-            .map(PathBuf::from)
-            .unwrap_or(std::env::current_dir().map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(format!(
-                    "resolve terminal working directory: {error}"
-                )))
-            })?);
-        let base_environment = std::env::vars_os().collect::<BTreeMap<_, _>>();
-        let snapshot = state.service.get_environment_state()?;
-        let environment = terminal_environment(&base_environment, &snapshot);
-        let config = cxszn_menv_core::windows::conpty::ConptyConfig {
-            executable,
-            args: vec![
-                "-NoLogo".into(),
-                "-NoProfile".into(),
-                "-ExecutionPolicy".into(),
-                "Bypass".into(),
-            ],
-            cwd: cwd.clone(),
-            environment,
-            columns: 120,
-            rows: 32,
-            output_limit_bytes: 8 * 1024 * 1024,
-            timeout: std::time::Duration::from_secs(30 * 60),
-        };
-        let session =
-            cxszn_menv_core::windows::conpty::ConptySession::start(config).map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                    error.to_string(),
-                ))
-            })?;
-        let session_id = Uuid::new_v4().to_string();
-        state
-            .terminal_sessions
-            .lock()
-            .map_err(|_| poisoned_lock("terminal sessions"))?
-            .insert(session_id.clone(), session);
-        Ok(TerminalStartResult {
-            session_id,
-            cwd: cwd.to_string_lossy().replace('/', "\\"),
-        })
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-#[cfg(windows)]
-fn terminal_environment(
-    base: &BTreeMap<OsString, OsString>,
-    snapshot: &EnvironmentSnapshot,
-) -> BTreeMap<OsString, OsString> {
-    let mut environment = base.clone();
-    if snapshot.path_lease.enabled && !snapshot.path_lease.entries.is_empty() {
-        environment.insert(
-            OsString::from("PATH"),
-            OsString::from(snapshot.path_lease.entries.join(";")),
-        );
-    }
-    environment
-}
-
-#[cfg(windows)]
-#[tauri::command]
-fn terminal_send_input(
-    state: State<'_, AppState>,
-    session_id: String,
-    input: String,
-) -> Envelope<()> {
-    let result = (|| {
-        if session_id.trim().is_empty() {
-            return Err(ApplicationError::Port(
-                cxszn_menv_core::ports::PortError::InvalidPath(
-                    "terminal session id is required".to_owned(),
-                ),
-            ));
-        }
-        let sessions = state
-            .terminal_sessions
-            .lock()
-            .map_err(|_| poisoned_lock("terminal sessions"))?;
-        let session = sessions.get(&session_id).ok_or_else(|| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                "terminal session was not found".to_owned(),
-            ))
-        })?;
-        session.send_input(input.as_bytes()).map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                error.to_string(),
-            ))
-        })
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-#[cfg(windows)]
-#[tauri::command]
-fn terminal_poll(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> Envelope<Vec<TerminalEventPayload>> {
-    let result = (|| {
-        let mut sessions = state
-            .terminal_sessions
-            .lock()
-            .map_err(|_| poisoned_lock("terminal sessions"))?;
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                "terminal session was not found".to_owned(),
-            ))
-        })?;
-        let mut events = Vec::new();
-        loop {
-            match session.recv(std::time::Duration::ZERO) {
-                Ok(Some(cxszn_menv_core::windows::conpty::ConptyEvent::Output(bytes))) => {
-                    events.push(TerminalEventPayload {
-                        kind: "output".to_owned(),
-                        text: Some(String::from_utf8_lossy(&bytes).into_owned()),
-                        code: None,
-                    });
-                }
-                Ok(Some(cxszn_menv_core::windows::conpty::ConptyEvent::Closed)) => {
-                    events.push(TerminalEventPayload {
-                        kind: "closed".to_owned(),
-                        text: None,
-                        code: None,
-                    });
-                    break;
-                }
-                Ok(Some(cxszn_menv_core::windows::conpty::ConptyEvent::Exited(code))) => {
-                    events.push(TerminalEventPayload {
-                        kind: "exited".to_owned(),
-                        text: None,
-                        code: Some(code.to_string()),
-                    });
-                }
-                Ok(Some(cxszn_menv_core::windows::conpty::ConptyEvent::Error(error))) => {
-                    return Err(ApplicationError::Port(
-                        cxszn_menv_core::ports::PortError::Platform(error.to_string()),
-                    ));
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    return Err(ApplicationError::Port(
-                        cxszn_menv_core::ports::PortError::Platform(error.to_string()),
-                    ));
-                }
-            }
-        }
-        Ok(events)
-    })();
-    result
-        .map(Envelope::success)
-        .unwrap_or_else(Envelope::failure)
-}
-
-#[cfg(windows)]
-#[tauri::command]
-fn terminal_close(state: State<'_, AppState>, session_id: String) -> Envelope<()> {
-    let result = (|| {
-        let mut sessions = state
-            .terminal_sessions
-            .lock()
-            .map_err(|_| poisoned_lock("terminal sessions"))?;
-        let mut session = sessions.remove(&session_id).ok_or_else(|| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                "terminal session was not found".to_owned(),
-            ))
-        })?;
-        session.shutdown().map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                error.to_string(),
-            ))
-        })
     })();
     result
         .map(Envelope::success)
@@ -1276,31 +968,58 @@ fn list_php_catalog(
         .unwrap_or_else(Envelope::failure)
 }
 
+#[cfg(windows)]
+#[tauri::command]
+async fn refresh_php_catalog(
+    app: tauri::AppHandle,
+) -> Envelope<Vec<cxszn_menv_core::windows::php_releases::PhpCatalogListEntry>> {
+    let result = async {
+        let mut entries = cxszn_menv_core::windows::php_releases::refresh_php_catalog().await?;
+        let state = tauri::Manager::state::<AppState>(&app);
+        let snapshot = state.service.get_environment_state()?;
+        for entry in &mut entries {
+            php_catalog_inventory::mark_installed(
+                std::slice::from_mut(&mut entry.artifact),
+                &snapshot.runtimes,
+            );
+        }
+        Ok(entries)
+    }
+    .await;
+    result
+        .map(Envelope::success)
+        .unwrap_or_else(Envelope::failure)
+}
+
 /// Return unexpired, not-yet-completed PHP install plans restored from the
 /// durable plan file. Listing is read-only; the plan still requires a fresh
 /// UI confirmation token before any download or extraction can start.
 #[cfg(windows)]
 #[tauri::command]
-fn list_php_install_plans() -> Envelope<Vec<PhpInstallPlanSummary>> {
+fn list_php_install_plans(state: State<'_, AppState>) -> Envelope<Vec<PhpInstallPlanSummary>> {
     let result = (|| {
-        let catalog = cxszn_menv_core::windows::embedded_php_catalog().map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                error.to_string(),
-            ))
-        })?;
+        let location = InstallPlanCatalog::current()?;
         let artifacts =
-            cxszn_menv_core::windows::list_php_artifacts(&catalog).map_err(|error| {
+            cxszn_menv_core::windows::list_php_artifacts(&location.catalog).map_err(|error| {
                 ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
                     error.to_string(),
                 ))
             })?;
-        let plans = read_php_install_plans_from_store(
+        let mut plans = read_php_install_plans_from_store(
             &cxszn_menv_core::windows::SqliteEnvironmentStore::default_for_current_user(),
         )?;
+        for operation in state.service.get_environment_state()?.operations {
+            if operation.action == cxszn_menv_core::domain::EnvironmentChangeAction::Install
+                && operation.status == cxszn_menv_core::domain::OperationStatus::Succeeded
+            {
+                plans.remove(&operation.plan_id);
+            }
+        }
         Ok(summarize_php_install_plans(
             &plans,
             &artifacts,
             now_epoch_seconds(),
+            &location,
         ))
     })();
     result
@@ -1326,19 +1045,7 @@ fn plan_php_install(
             return Err(ApplicationError::MissingIdempotencyKey);
         }
         let _process_operation_lock = acquire_runtime_operation_lock()?;
-        let catalog = cxszn_menv_core::windows::embedded_php_catalog().map_err(|error| {
-            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                error.to_string(),
-            ))
-        })?;
-        let data_root = current_data_root()?;
-        let spec =
-            cxszn_menv_core::windows::create_php_install_spec(&catalog, &artifact_id, &data_root)
-                .map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                    error.to_string(),
-                ))
-            })?;
+        let spec = InstallPlanCatalog::current()?.spec(&artifact_id)?;
         let created_at = now_epoch_seconds();
         let mut plan = ChangePlan {
             plan_id: Uuid::new_v4().to_string(),
@@ -1356,13 +1063,27 @@ fn plan_php_install(
             expires_at_epoch_seconds: created_at + 300,
             snapshot_hash: snapshot_hash(&state.service.get_environment_state()?)?,
             backup_source: None,
+            ini_save: None,
+            php_commands: None,
+            php_upgrade: None,
+            php_site: None,
+            php_files: Some(cxszn_menv_core::application::PhpFileChange::install(
+                spec.managed_directory.to_string_lossy().into_owned(),
+            )),
         };
         plan.plan_hash = install_plan_hash(&plan, &spec)?;
         let store = cxszn_menv_core::windows::SqliteEnvironmentStore::default_for_current_user();
         let mut plans = read_php_install_plans_from_store(&store)?;
-        if let Some(existing) = reusable_php_install_plan(&plans, &plan.request.idempotency_key)? {
+        if let Some(existing) = reusable_php_install_plan(
+            &plans,
+            &plan.request.idempotency_key,
+            &plan.request.actor,
+            &spec,
+        )? {
             return Ok(existing);
         }
+        cxszn_menv_core::windows::install::check_php_install_destination(&spec)
+            .map_err(map_catalog_install_error)?;
         plans.insert(
             plan.plan_id.clone(),
             PhpInstallPlanRecord {
@@ -1429,36 +1150,19 @@ fn apply_php_install(
             &plan,
             confirmation_token.as_ref(),
             &*state.service,
+            &InstallPlanCatalog::current()?,
         )?;
         if let Some(result) = record.result {
             return Ok(result);
         }
         let spec = record.spec;
         let installed_path = spec.managed_directory.join(&spec.entrypoint);
-        match cxszn_menv_core::windows::install::install_php_artifact(&spec) {
-            Ok(_) => {}
-            Err(cxszn_menv_core::windows::install::InstallError::ManagedVersionExists) => {
-                // A process crash can happen after the atomic directory publish
-                // and before the plan result is cached. Re-scan and reconcile a
-                // complete published runtime instead of downloading again.
-                let _ = cxszn_menv_core::scan_php(&state.service)?;
-                let snapshot = state.service.get_environment_state()?;
-                if !snapshot.runtimes.iter().any(|runtime| {
-                    runtime
-                        .executable_path
-                        .eq_ignore_ascii_case(&installed_path.to_string_lossy())
-                }) {
-                    return Err(ApplicationError::Port(
-                        cxszn_menv_core::ports::PortError::Platform(
-                            "managed version exists but its PHP entrypoint was not found"
-                                .to_owned(),
-                        ),
-                    ));
-                }
-            }
-            Err(error) => {
-                return Err(map_catalog_install_error(error));
-            }
+        if !has_published_install(&spec, &plan.plan_id) {
+            cxszn_menv_core::windows::install::install_php_artifact_for_plan(
+                &spec,
+                Some(&plan.plan_id),
+            )
+            .map_err(map_catalog_install_error)?;
         }
         let _ = cxszn_menv_core::scan_php(&state.service)?;
         // The application service persists the ownership/activation update;
@@ -1473,12 +1177,17 @@ fn apply_php_install(
             &plan.plan_id,
             &plan.request.idempotency_key,
         )?;
-        cxszn_menv_core::windows::install::append_install_journal(&spec, "registered", None)
-            .map_err(|error| {
-                ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
-                    error.to_string(),
-                ))
-            })?;
+        cxszn_menv_core::windows::install::append_install_journal_for_plan(
+            &spec,
+            "registered",
+            None,
+            Some(&plan.plan_id),
+        )
+        .map_err(|error| {
+            ApplicationError::Port(cxszn_menv_core::ports::PortError::Platform(
+                error.to_string(),
+            ))
+        })?;
         let (result, current_plans) = {
             let mut plans = read_php_install_plans_from_store(&store)?;
             let record = plans.get_mut(&plan.plan_id).ok_or_else(|| {
@@ -1511,6 +1220,9 @@ fn plan_environment_change(
     request: ChangeRequest,
 ) -> Envelope<ChangePlan> {
     let result = (|| {
+        if request.action == ChangeAction::SaveIni {
+            return Err(ApplicationError::UnsupportedChangeAction);
+        }
         #[cfg(windows)]
         let _process_operation_lock = acquire_runtime_operation_lock()?;
         let plan = state.service.plan_change(request)?;
@@ -1535,7 +1247,10 @@ fn apply_environment_change(
     plan: ChangePlan,
     confirmation_token: Option<ConfirmationToken>,
 ) -> Envelope<OperationReceipt> {
-    if plan.request.action == ChangeAction::BackupIni {
+    if matches!(
+        plan.request.action,
+        ChangeAction::BackupIni | ChangeAction::SaveIni
+    ) {
         return Envelope::failure(ApplicationError::UnsupportedChangeAction);
     }
     #[cfg(windows)]
@@ -1577,10 +1292,10 @@ fn issue_confirmation_token(
                         retryable: false,
                     });
                 }
-                if record.plan != plan || install_plan_hash(&plan, &record.spec)? != plan.plan_hash
-                {
+                if record.plan != plan {
                     return Err(ApplicationError::PlanTampered);
                 }
+                InstallPlanCatalog::current()?.validate(record)?;
             }
             ChangeAction::Register => {
                 let plans = state
@@ -1594,6 +1309,20 @@ fn issue_confirmation_token(
                     return Err(ApplicationError::PlanTampered);
                 }
                 validate_native_plan_payload(&plan, Some(&record.runtime))?;
+            }
+            ChangeAction::SaveIni => state
+                .service
+                .validate_php_ini_save_plan(&plan, planned_ini_store(&state, &plan)?.as_ref())?,
+            ChangeAction::Migrate | ChangeAction::Uninstall => {
+                php_files::validate_file_approval(&state, &plan)?;
+            }
+            ChangeAction::SaveSite | ChangeAction::RemoveSite => {
+                website::validate_site_approval(&state, &plan)?;
+            }
+            ChangeAction::Upgrade | ChangeAction::Rollback => {
+                state
+                    .service
+                    .validate_php_upgrade_approval(&plan, &php_upgrade::current_store()?)?;
             }
             _ => validate_native_plan_payload(&plan, None)?,
         }
@@ -1919,7 +1648,14 @@ fn validate_native_plan_payload(
     } else {
         if matches!(
             plan.request.action,
-            ChangeAction::Install | ChangeAction::Register
+            ChangeAction::Install
+                | ChangeAction::Register
+                | ChangeAction::Upgrade
+                | ChangeAction::Rollback
+                | ChangeAction::Migrate
+                | ChangeAction::Uninstall
+                | ChangeAction::SaveSite
+                | ChangeAction::RemoveSite
         ) {
             return Err(ApplicationError::UnsupportedChangeAction);
         }
@@ -2015,21 +1751,44 @@ fn error_payload(error: &ApplicationError) -> ErrorPayload {
         ApplicationError::PlanExpired => "PLAN_EXPIRED",
         ApplicationError::PlanTampered => "PLAN_STALE",
         ApplicationError::StateChanged => "PLAN_STALE",
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpProcessesChanged) => {
+            "PLAN_STALE"
+        }
         ApplicationError::UnsupportedChangeAction => "UNSUPPORTED_ACTION",
         ApplicationError::MissingRuntimeId => "RUNTIME_REQUIRED",
         ApplicationError::MissingTargetRuntimeId => "TARGET_RUNTIME_REQUIRED",
         ApplicationError::RuntimeNotFound => "RUNTIME_NOT_FOUND",
+        ApplicationError::PhpSiteAlreadySaved { .. } => "PHP_SITE_ALREADY_SAVED",
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpSiteNotFound) => {
+            "PHP_SITE_NOT_FOUND"
+        }
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpSiteBindingUnavailable) => {
+            "PHP_SITE_BINDING_UNAVAILABLE"
+        }
         ApplicationError::RuntimeFamilyMismatch => "RUNTIME_FAMILY_MISMATCH",
         ApplicationError::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
         ApplicationError::OperationBusy => "OPERATION_BUSY",
         ApplicationError::OperationNotFound => "OPERATION_NOT_FOUND",
         ApplicationError::OperationNotCancellable => "OPERATION_NOT_CANCELLABLE",
+        ApplicationError::PhpCleanupRequired { .. } => "PHP_CLEANUP_REQUIRED",
         ApplicationError::ArtifactInstallFailed { code, .. } => code.as_str(),
         ApplicationError::InvalidActivationTransition => "INVALID_STATE_TRANSITION",
         ApplicationError::Serialization(_) => "SERIALIZATION_ERROR",
         ApplicationError::Port(cxszn_menv_core::ports::PortError::BackupRecoveryRequired {
             ..
         }) => "BACKUP_RECOVERY_REQUIRED",
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::IniRecoveryRequired {
+            ..
+        }) => "INI_RECOVERY_REQUIRED",
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpServerPortInUse(_)) => {
+            "PHP_SERVER_PORT_IN_USE"
+        }
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpSiteAlreadyRunning {
+            ..
+        }) => "PHP_SITE_ALREADY_RUNNING",
+        ApplicationError::Port(cxszn_menv_core::ports::PortError::PhpServerNotRunning) => {
+            "PHP_SERVER_NOT_RUNNING"
+        }
         ApplicationError::Port(_) => "PLATFORM_ERROR",
     }
     .to_owned();
@@ -2038,12 +1797,14 @@ fn error_payload(error: &ApplicationError) -> ErrorPayload {
         ApplicationError::PlanExpired
             | ApplicationError::StateChanged
             | ApplicationError::OperationBusy
+            | ApplicationError::PhpCleanupRequired { .. }
             | ApplicationError::ArtifactInstallFailed {
                 retryable: true,
                 ..
             }
     );
     let next_actions = match error {
+        ApplicationError::PhpCleanupRequired { operation_id, .. } => vec![operation_id.clone()],
         ApplicationError::ConfirmationRequired => {
             vec!["Confirm the plan, then retry apply.".to_owned()]
         }
@@ -2066,6 +1827,7 @@ fn error_payload(error: &ApplicationError) -> ErrorPayload {
         _ => Vec::new(),
     };
     ErrorPayload {
+        server_id: None,
         code,
         message: error.to_string(),
         retryable,
@@ -2085,16 +1847,35 @@ pub fn run() {
             plan_php_path_registration,
             apply_php_path_registration,
             read_php_ini,
-            php_server_start,
-            php_server_stop,
-            php_server_status,
-            diagnose_web_servers,
+            open_php_ini_directory,
+            plan_php_ini_save,
+            apply_php_ini_save,
+            php_files::plan_php_files,
+            php_files::apply_php_files,
+            php_files::retry_php_cleanup,
+            php_upgrade::plan_php_upgrade,
+            php_upgrade::apply_php_upgrade,
+            web_server::php_server_start,
+            web_server::php_server_stop,
+            web_server::php_server_status,
+            web_server::get_current_php_server,
+            web_server::list_php_servers,
+            website::list_php_sites,
+            website::plan_php_site,
+            website::apply_php_site,
+            website::start_php_site,
+            website::diagnose_php_site,
+            website::open_php_site_directory,
+            website_project::inspect_php_site_project,
+            website_project::choose_php_site_ini,
+            web_server::suggest_php_server_port,
+            web_server::choose_php_docroot,
+            web_server::open_php_server,
+            web_server::read_php_server_log,
+            web_server::diagnose_web_servers,
             apply_php_ini_backup,
-            terminal_start,
-            terminal_send_input,
-            terminal_poll,
-            terminal_close,
             list_php_catalog,
+            refresh_php_catalog,
             list_php_install_plans,
             plan_php_install,
             cancel_php_install,
@@ -2306,6 +2087,7 @@ fn make_cli_plan(
         "enable" => ChangeAction::Enable,
         "disable" => ChangeAction::Disable,
         "switch" => ChangeAction::Switch,
+        "set-default" => ChangeAction::SetDefault,
         "backup-ini" => ChangeAction::BackupIni,
         other => {
             return Err(ApplicationError::Serialization(format!(
@@ -2382,6 +2164,11 @@ fn make_cli_register_plan(
         expires_at_epoch_seconds: created_at + 300,
         snapshot_hash: snapshot_hash(&service.get_environment_state()?)?,
         backup_source: None,
+        ini_save: None,
+        php_commands: None,
+        php_upgrade: None,
+        php_site: None,
+        php_files: None,
     };
     plan.plan_hash = registration_plan_hash(&plan, &runtime)?;
     let bundle = CliRegisterPlanBundle { plan, runtime };
@@ -2406,7 +2193,7 @@ pub fn run_native_cli_if_requested() -> Option<i32> {
         } else if args.first().is_some_and(|value| value == "runtime")
             && args
                 .get(1)
-                .is_some_and(|value| matches!(value.as_str(), "enable" | "disable"))
+                .is_some_and(|value| matches!(value.as_str(), "enable" | "disable" | "set-default"))
         {
             make_cli_plan(&service, &args, args.get(1).expect("action").as_str())?
         } else if args.first().is_some_and(|value| value == "change")
@@ -2551,7 +2338,7 @@ pub fn run_native_cli_if_requested() -> Option<i32> {
             }
             _ => {
                 return Err(ApplicationError::Serialization(
-                    "supported native JSON commands: doctor, runtimes list, runtime scan/verify, catalog list --kind php, runtime add/enable/disable, change plan/confirm/apply (including backup-ini), operation get/cancel --id <id>"
+                    "supported native JSON commands: doctor, runtimes list, runtime scan/verify, catalog list --kind php, runtime add/enable/disable/set-default, change plan/confirm/apply (including backup-ini), operation get/cancel --id <id>"
                         .to_owned(),
                 ));
             }
@@ -2630,7 +2417,7 @@ mod tests {
             cxszn_menv_core::windows::WindowsUserPathStore::new(root.join("bin"))
                 .expect("path store"),
         );
-        let result = recover_php_install_journals_at(&service, &journal_root, &managed_root);
+        let result = recover_php_install_journals_at(&service, &journal_root, &managed_root, None);
         let after = service
             .get_environment_state()
             .expect("read fixture result");
@@ -2640,6 +2427,40 @@ mod tests {
             after, before,
             "reading a completed journal must not invalidate a user's plan"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn historical_registered_journal_does_not_scan_or_adopt_an_existing_directory() {
+        use cxszn_menv_core::ports::EnvironmentStore;
+        let root = std::env::temp_dir().join(format!("menv-recovery-terminal-{}", Uuid::new_v4()));
+        let journal_root = root.join("operations").join("php");
+        let managed_root = root.join("versions").join("php");
+        let version = managed_root.join("8.3.35").join("x86_64");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::create_dir_all(&journal_root).unwrap();
+        std::fs::write(version.join("php.exe"), b"replacement executable").unwrap();
+        std::fs::write(
+            journal_root.join("install.jsonl"),
+            serde_json::json!({
+                "stage": "registered", "managedDirectory": version,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let before = EnvironmentSnapshot::default();
+        let store =
+            cxszn_menv_core::windows::SqliteEnvironmentStore::new(root.join("state.sqlite3"), None);
+        store.save(&before).unwrap();
+        let service = cxszn_menv_core::application::Orchestrator::with_path_store(
+            store,
+            cxszn_menv_core::windows::WindowsUserPathStore::new(root.join("bin")).unwrap(),
+        );
+        let result = recover_php_install_journals_at(&service, &journal_root, &managed_root, None);
+        let after = service.get_environment_state().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        result.unwrap();
+        assert_eq!(after, before);
     }
 
     #[test]
@@ -2711,6 +2532,11 @@ mod tests {
             expires_at_epoch_seconds: now_epoch_seconds() + 300,
             snapshot_hash: "snapshot".to_owned(),
             backup_source: None,
+            ini_save: None,
+            php_commands: None,
+            php_upgrade: None,
+            php_site: None,
+            php_files: None,
         };
         let record = PhpInstallPlanRecord {
             plan,
@@ -2747,32 +2573,42 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn recovered_php_install_plan_summary_filters_expired_completed_and_unknown_plans() {
-        let catalog = cxszn_menv_core::windows::embedded_php_catalog().expect("embedded catalog");
-        let artifacts =
-            cxszn_menv_core::windows::list_php_artifacts(&catalog).expect("catalog summaries");
-        let spec = cxszn_menv_core::windows::create_php_install_spec(
-            &catalog,
-            "php-8.5.11-nts-x64",
-            Path::new(r"C:\Users\demo\AppData\Local\cxszn-menv"),
-        )
-        .expect("install spec");
+        let location = InstallPlanCatalog {
+            catalog: cxszn_menv_core::windows::embedded_php_catalog().unwrap(),
+            data_root: PathBuf::from(r"C:\Users\demo\AppData\Local\cxszn-menv"),
+            client_root: PathBuf::from(r"R:\Example\MEnv"),
+        };
+        let artifacts = cxszn_menv_core::windows::list_php_artifacts(&location.catalog)
+            .expect("catalog summaries");
+        let spec = location.spec("php-8.5.11-nts-x64").expect("install spec");
 
-        let make_plan = |id: &str, expires: u64| ChangePlan {
-            plan_id: id.to_owned(),
-            plan_hash: format!("hash-{id}"),
-            request: ChangeRequest {
-                action: ChangeAction::Install,
-                family: cxszn_menv_core::domain::RuntimeFamily::Php,
-                runtime_id: None,
-                target_runtime_id: None,
-                idempotency_key: format!("key-{id}"),
-                actor: "test".to_owned(),
-            },
-            requires_confirmation: true,
-            created_at_epoch_seconds: 1,
-            expires_at_epoch_seconds: expires,
-            snapshot_hash: format!("snapshot-{id}"),
-            backup_source: None,
+        let make_plan = |id: &str, expires: u64| {
+            let mut plan = ChangePlan {
+                plan_id: id.to_owned(),
+                plan_hash: String::new(),
+                request: ChangeRequest {
+                    action: ChangeAction::Install,
+                    family: cxszn_menv_core::domain::RuntimeFamily::Php,
+                    runtime_id: None,
+                    target_runtime_id: None,
+                    idempotency_key: format!("key-{id}"),
+                    actor: "test".to_owned(),
+                },
+                requires_confirmation: true,
+                created_at_epoch_seconds: 1,
+                expires_at_epoch_seconds: expires,
+                snapshot_hash: format!("snapshot-{id}"),
+                backup_source: None,
+                ini_save: None,
+                php_commands: None,
+                php_upgrade: None,
+                php_site: None,
+                php_files: Some(cxszn_menv_core::application::PhpFileChange::install(
+                    spec.managed_directory.to_string_lossy().into_owned(),
+                )),
+            };
+            plan.plan_hash = install_plan_hash(&plan, &spec).unwrap();
+            plan
         };
 
         let future = make_plan("future", 200);
@@ -2821,7 +2657,7 @@ mod tests {
             ),
         ]);
 
-        let summaries = summarize_php_install_plans(&plans, &artifacts, 100);
+        let summaries = summarize_php_install_plans(&plans, &artifacts, 100, &location);
         assert_eq!(
             summaries
                 .iter()
@@ -2860,6 +2696,11 @@ mod tests {
             expires_at_epoch_seconds: now_epoch_seconds() + 300,
             snapshot_hash: "snapshot".to_owned(),
             backup_source: None,
+            ini_save: None,
+            php_commands: None,
+            php_upgrade: None,
+            php_site: None,
+            php_files: None,
         };
         let plans = HashMap::from([(
             plan.plan_id.clone(),
@@ -2879,28 +2720,6 @@ mod tests {
         let text = String::from_utf8(encoded).expect("UTF-8 register plan payload");
         assert!(!text.contains("confirmation"));
         assert!(!text.contains("token"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn terminal_environment_uses_the_current_path_lease_snapshot() {
-        let base = BTreeMap::from([(
-            OsString::from("PATH"),
-            OsString::from("C:\\old-shim;C:\\Windows"),
-        )]);
-        let mut snapshot = EnvironmentSnapshot::default();
-        snapshot.path_lease.enabled = true;
-        snapshot.path_lease.entries = vec![
-            r"C:\Users\demo\AppData\Local\cxszn-menv\bin".to_owned(),
-            r"C:\Windows".to_owned(),
-        ];
-        let environment = terminal_environment(&base, &snapshot);
-        assert_eq!(
-            environment.get(&OsString::from("PATH")),
-            Some(&OsString::from(
-                r"C:\Users\demo\AppData\Local\cxszn-menv\bin;C:\Windows"
-            ))
-        );
     }
 
     #[cfg(windows)]
@@ -2940,11 +2759,23 @@ mod tests {
         std::fs::write(&entrypoint, b"test executable").expect("write regular entrypoint");
 
         assert_eq!(
-            safe_recovery_entrypoint(&managed_directory, &managed_root),
+            safe_recovery_entrypoint(&managed_directory, &managed_root, false),
             Some(entrypoint.clone())
         );
         assert_eq!(
-            safe_recovery_entrypoint(&root.join("outside"), &managed_root),
+            safe_recovery_entrypoint(&root.join("outside"), &managed_root, false),
+            None
+        );
+        let client_root = root.join("env").join("php");
+        let version = client_root.join("8.5.11");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("php.exe"), b"test executable").unwrap();
+        assert_eq!(
+            safe_recovery_entrypoint(&version, &client_root, true),
+            Some(version.join("php.exe"))
+        );
+        assert_eq!(
+            safe_recovery_entrypoint(&managed_directory, &managed_root, true),
             None
         );
 
@@ -2970,6 +2801,11 @@ mod tests {
             expires_at_epoch_seconds: 301,
             snapshot_hash: "snapshot".to_owned(),
             backup_source: None,
+            ini_save: None,
+            php_commands: None,
+            php_upgrade: None,
+            php_site: None,
+            php_files: None,
         };
         let mut spec = cxszn_menv_core::windows::install::PhpArtifactInstallSpec {
             url: "https://downloads.php.net/~windows/releases/php-8.5.11-nts-Win32-vs17-x64.zip"

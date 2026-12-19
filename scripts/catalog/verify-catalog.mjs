@@ -14,7 +14,7 @@ const catalog = JSON.parse(readFileSync(resolve(root, 'catalog/manifests/php-win
 const verified = verifyCatalogSignature(catalog, {
   trustRoot,
   appVersion: process.env.MENV_APP_VERSION ?? '0.0.2',
-  now: new Date(process.env.MENV_CATALOG_NOW ?? '2026-10-12T12:00:00.000Z'),
+  now: new Date(process.env.MENV_CATALOG_NOW ?? Date.now()),
 });
 
 const plans = verified.catalog.artifacts.map((artifact) => createArtifactDownloadPlan(verified, artifact.artifact_id, {

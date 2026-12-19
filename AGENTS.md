@@ -17,8 +17,8 @@
 
 - 状态必须分离为 availability、activation、health、operation；检测到不等于登记，登记不等于安装，安装不等于启用。
 - 所有运行时默认 `disabled`。扫描是只读的，不自动接管外部安装。
-- `managed`、`manual`、`detected-unmanaged` 的 ownership 必须保留；手动路径不得由应用复制、覆盖或删除。
-- 受管版本使用不可变目录和原子 current pointer；启用/停用不杀已有进程，旧终端不热切换。
+- `managed`、`manual`、`detected-unmanaged` 的 ownership 必须保留。除第 7 节明确授权的原始 `php.ini` 操作外，禁止复制或覆盖第三方安装文件。移除手动 PHP 登记默认只清理 MEnv 关联项，保留外部目录和进程。仅当用户另行选择永久删除、核对专用 PHP 目录及进程清单并单独确认该计划后，桌面端才可停止对应进程并删除该目录。检测到但未登记的版本不能卸载，无法确认目录归属时禁止删除。
+- 受管版本目录内的发行文件保持不可变，允许按第 7 节管理同目录的 `php.ini`。使用原子 current pointer，启用/停用不杀已有进程，旧终端不热切换。
 - 扫描保留同一 executable 的明确 activation，与 ownership 无关；自有 PHP shim
   不进入独立 inventory，也不能成为 enable/switch 目标。修改扫描或原生状态读取时，
   先读 `tasks/ADR-0014-scan-activation-native-read-boundary.md` 并运行其中的回归场景。
@@ -49,6 +49,9 @@
 
 - 终端使用绝对 executable 和 argv，普通用户权限、受控 cwd、Job Object、超时和输出上限。
 - PHP 健康探测默认使用最小配置，避免加载不受控扩展；项目 `php.ini` 必须显式选择并显示来源。
+- 新装托管 PHP 在发布前初始化安装目录中的 `php.ini`。第三方 PHP 只读查找 `php.exe` 同目录原文件。仅在用户单独确认第三方写入影响、核对实际目标并确认本次保存计划后，才可创建或编辑该原文件。覆盖前必须备份并验证原件，源或目标改变时拒绝写入。禁止向任意外部路径写配置或自动写入第三方安装。
+- 仅当运行目录为项目内安全子目录、配置位于所有网站公开目录之外，且用户逐次核对来源和目标并确认计划时，允许在固定位置 `<项目根>\.cxszn_menv\php.ini` 从版本配置创建独立配置或编辑已有文件。新建禁止覆盖，编辑前必须备份。其他自选配置只读。网站诊断只对当次启动忽略配置，运行中须先确认停止对应实例。见 `tasks/ADR-0027-website-ini-diagnostics.md`。
+- 旧 AppData 配置只用于兼容与显式迁移。迁移前核对原件和旧配置，内容不同时由用户选择，保留旧文件和历史备份。配置生效、冲突与恢复边界见 `tasks/ADR-0026-php-installation-ini.md`。
 - 修改 `php.ini` 备份、确认绑定或幂等重放前，读取
   `tasks/ADR-0015-ini-backup-effect-and-recovery.md`。备份使用共享 application 的
   typed port 入口；失败后保留待恢复文件，并报告未完成，不按路径自动删除。

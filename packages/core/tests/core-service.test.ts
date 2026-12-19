@@ -6,6 +6,9 @@ import {
   InMemoryPathLeaseStore,
   InMemoryStateStore,
   createPathLeaseState,
+  emptyRuntimeState,
+  type CoreServiceOptions,
+  type EnvironmentChangeInput,
   type FileSystemProbe,
   type PathLeaseState,
   type PathLeaseStore,
@@ -30,14 +33,15 @@ function processProbe(): ProcessProbe {
 }
 
 class BlockingPathLeaseStore implements PathLeaseStore {
-  private state: PathLeaseState = createPathLeaseState(null, [], false, null, null);
+  private state: PathLeaseState;
   private entered: Promise<void>;
   private released: Promise<void>;
   private resolveEntered!: () => void;
   private resolveReleased!: () => void;
   private blockNextWrite = true;
 
-  public constructor() {
+  public constructor(initial = createPathLeaseState(null, [], false, null, null)) {
+    this.state = initial;
     this.entered = new Promise<void>((resolve) => { this.resolveEntered = resolve; });
     this.released = new Promise<void>((resolve) => { this.resolveReleased = resolve; });
   }
@@ -66,18 +70,172 @@ class BlockingPathLeaseStore implements PathLeaseStore {
   }
 }
 
-function service() {
+const appBinPath = 'C:\\Users\\demo\\AppData\\Local\\cxszn-menv\\bin';
+
+function service(options: CoreServiceOptions = {}) {
   return new CoreService({
     stateStore: new InMemoryStateStore(),
     pathLeaseStore: new InMemoryPathLeaseStore(),
     fileSystem: fsProbe(),
     processProbe: processProbe(),
     scannerPaths: [executablePath],
-    appBinPath: 'C:\\Users\\demo\\AppData\\Local\\cxszn-menv\\bin',
+    appBinPath,
+    ...options,
   });
 }
 
+async function apply(core: CoreService, input: EnvironmentChangeInput) {
+  const plan = await core.planEnvironmentChange(input);
+  const confirmationToken = await core.confirmPlan(plan.planId, 'test-user');
+  await core.applyEnvironmentChange({ planId: plan.planId, confirmationToken, idempotencyKey: plan.planId });
+  const state = await core.getEnvironmentState();
+  expect(state.pathLease).toEqual(plan.pathAfter);
+  return state;
+}
+
+async function phpFixtures(options: CoreServiceOptions = {}) {
+  const paths = [executablePath, 'C:\\Other\\php.exe', `${appBinPath}-extra\\php.exe`];
+  const core = service({
+    scannerPaths: paths,
+    processProbe: {
+      run: async (path) => ({ exitCode: 0, stdout: `PHP ${path === paths[2] ? '8.4.3' : '8.3.12'} (cli) (NTS x64)\n`, stderr: '' }),
+    },
+    ...options,
+  });
+  const [first, alternate, nextMinor] = (await core.scanInstalledRuntimes()).runtimes;
+  if (!first || !alternate || !nextMinor) throw new Error('expected three PHP runtimes');
+  return { core, first, alternate, nextMinor };
+}
+
 describe('CoreService runtime lifecycle', () => {
+  it('preserves different PHP minor lines and transfers the default when replacing its installation', async () => {
+    const { core, first, alternate, nextMinor } = await phpFixtures();
+    await apply(core, { action: 'enable', runtimeId: first.id });
+    const twoMinors = await apply(core, { action: 'enable', runtimeId: nextMinor.id });
+    const replaced = await apply(core, { action: 'enable', runtimeId: alternate.id });
+
+    expect(twoMinors.pathLease).toMatchObject({ enabled: true, runtimeId: first.id });
+    expect(replaced.runtimes.filter((runtime) => runtime.activation === 'active').map((runtime) => runtime.id))
+      .toEqual([alternate.id, nextMinor.id]);
+    expect(replaced.pathLease).toMatchObject({ enabled: true, runtimeId: alternate.id });
+  });
+
+  it('keeps enabled minor lines with no default until a switch explicitly selects one', async () => {
+    const { core, first, nextMinor } = await phpFixtures();
+    await apply(core, { action: 'enable', runtimeId: first.id });
+    await apply(core, { action: 'enable', runtimeId: nextMinor.id });
+    const disabled = await apply(core, { action: 'disable', runtimeId: first.id });
+    const reenabled = await apply(core, { action: 'enable', runtimeId: first.id });
+    const switched = await apply(core, { action: 'switch', runtimeId: first.id, targetRuntimeId: nextMinor.id });
+    const nonDefaultDisabled = await apply(core, { action: 'disable', runtimeId: first.id });
+    const lastDisabled = await apply(core, { action: 'disable', runtimeId: nextMinor.id });
+
+    expect(disabled.pathLease).toMatchObject({ enabled: true, runtimeId: null, entries: [appBinPath] });
+    expect(disabled.runtimes.find((runtime) => runtime.id === nextMinor.id)?.activation).toBe('active');
+    expect(reenabled.pathLease.runtimeId).toBeNull();
+    expect(switched.pathLease.runtimeId).toBe(nextMinor.id);
+    expect(switched.runtimes.find((runtime) => runtime.id === first.id)?.activation).toBe('active');
+    expect(nonDefaultDisabled.pathLease).toEqual(switched.pathLease);
+    expect(lastDisabled.pathLease).toMatchObject({ enabled: false, runtimeId: null, entries: [] });
+  });
+
+  it('switches PHP minor lines without disabling an active runtime from another family', async () => {
+    const { first, nextMinor } = await phpFixtures();
+    const node = { ...first, id: 'node-22', family: 'node', version: '22.15.0', activation: 'active' } as const;
+    const core = service({ stateStore: new InMemoryStateStore({ ...emptyRuntimeState(), runtimes: [first, nextMinor, node] }) });
+    await apply(core, { action: 'enable', runtimeId: first.id });
+    const switched = await apply(core, { action: 'switch', runtimeId: first.id, targetRuntimeId: nextMinor.id });
+
+    expect(switched.runtimes.filter((runtime) => runtime.activation === 'active').map((runtime) => runtime.id))
+      .toEqual([first.id, nextMinor.id, node.id]);
+    await expect(core.planEnvironmentChange({ action: 'switch', runtimeId: first.id, targetRuntimeId: node.id }))
+      .rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  it('requires a new plan if a persisted activation preview selects the wrong default', async () => {
+    const planStore = new InMemoryPlanStore();
+    const { core, first, nextMinor } = await phpFixtures({ planStore });
+    await apply(core, { action: 'enable', runtimeId: first.id });
+    const plan = await core.planEnvironmentChange({ action: 'enable', runtimeId: nextMinor.id });
+    const persisted = await planStore.get(plan.planId);
+    if (!persisted) throw new Error('expected stored plan');
+    persisted.pathAfter.runtimeId = nextMinor.id;
+    await planStore.save(persisted);
+    const confirmationToken = await core.confirmPlan(plan.planId, 'test-user');
+
+    await expect(core.applyEnvironmentChange({ planId: plan.planId, confirmationToken, idempotencyKey: 'old-preview' }))
+      .rejects.toMatchObject({ code: 'PLAN_STALE' });
+    expect((await core.getEnvironmentState()).pathLease.runtimeId).toBe(first.id);
+  });
+
+  it('keeps detected PHP activation through rescans and same-path registration', async () => {
+    let missingPath: string | undefined;
+    const fileSystem = { ...fsProbe(), exists: (path: string) => path !== missingPath };
+    const { core, first, nextMinor } = await phpFixtures({ fileSystem });
+    await apply(core, { action: 'enable', runtimeId: first.id });
+    await apply(core, { action: 'enable', runtimeId: nextMinor.id });
+    missingPath = nextMinor.executablePath;
+    const scanned = await core.scanInstalledRuntimes();
+    const registered = await apply(core, { action: 'runtime.add', path: first.executablePath });
+
+    expect(scanned.runtimes.find((runtime) => runtime.id === first.id)).toMatchObject({ activation: 'active', ownership: 'detected-unmanaged' });
+    expect(scanned.runtimes.find((runtime) => runtime.id === nextMinor.id)?.activation).toBe('active');
+    expect(registered.runtimes.find((runtime) => runtime.id === first.id)).toMatchObject({ activation: 'active', ownership: 'manual' });
+    expect(registered.pathLease.runtimeId).toBe(first.id);
+  });
+
+  it('leaves the simulated user lease unchanged for process-only changes', async () => {
+    const { core, first } = await phpFixtures();
+    const processState = await apply(core, { action: 'enable', runtimeId: first.id, scope: 'process' });
+    const userState = await apply(core, { action: 'enable', runtimeId: first.id });
+
+    expect(processState.pathLease).toMatchObject({ enabled: false, runtimeId: null });
+    expect(userState.pathLease).toMatchObject({ enabled: true, runtimeId: first.id });
+  });
+
+  it.each(['php.exe', 'PHP83.exe'])('excludes the app-owned %s and refuses old shim records as activation targets', async (name) => {
+    const { first } = await phpFixtures();
+    const shim = { ...first, id: 'legacy-shim-id', executablePath: `${appBinPath}\\${name}` };
+    const alias = 'C:\\Link\\php.exe';
+    const neighbor = `${appBinPath}-extra\\php.exe`;
+    const probed: string[] = [];
+    const core = service({
+      stateStore: new InMemoryStateStore({ ...emptyRuntimeState(), runtimes: [first, shim] }),
+      scannerPaths: [shim.executablePath, alias, neighbor],
+      fileSystem: { ...fsProbe(), realPath: (path) => path === alias ? shim.executablePath : path },
+      processProbe: { run: async (path) => { probed.push(path); return processProbe().run(path, []); } },
+    });
+
+    await expect(core.planEnvironmentChange({ action: 'enable', runtimeId: shim.id })).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+    await expect(core.planEnvironmentChange({ action: 'switch', runtimeId: first.id, targetRuntimeId: shim.id })).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+    const scanned = await core.scanInstalledRuntimes();
+    expect(scanned.runtimes.map((runtime) => runtime.executablePath)).toEqual([neighbor]);
+    expect(probed).toContain(neighbor);
+    expect(probed).not.toContain(shim.executablePath);
+  });
+
+  it('restores the default if a switch is cancelled with unchanged PATH entries', async () => {
+    const { first, nextMinor } = await phpFixtures();
+    const pathLease = createPathLeaseState(appBinPath, [appBinPath], true, first.id);
+    const pathLeaseStore = new BlockingPathLeaseStore(pathLease);
+    const core = service({ pathLeaseStore, stateStore: new InMemoryStateStore({
+      ...emptyRuntimeState(),
+      runtimes: [{ ...first, activation: 'active' }, nextMinor],
+    }) });
+    const plan = await core.planEnvironmentChange({ action: 'switch', runtimeId: first.id, targetRuntimeId: nextMinor.id });
+    const confirmationToken = await core.confirmPlan(plan.planId, 'test-user');
+    const applying = core.applyEnvironmentChange({ planId: plan.planId, confirmationToken, idempotencyKey: 'cancel-switch' });
+
+    await pathLeaseStore.waitUntilWriteStarts();
+    const [operation] = (await core.getEnvironmentState()).operations;
+    if (!operation) throw new Error('expected running operation');
+    await core.cancelOperation(operation.operationId);
+    pathLeaseStore.release();
+
+    await expect(applying).rejects.toMatchObject({ code: 'OPERATION_CANCELLED' });
+    expect((await core.getEnvironmentState()).pathLease).toEqual(pathLease);
+  });
+
   it('discovers PHP as disabled and preserves ownership boundaries', async () => {
     const core = service();
     const state = await core.scanInstalledRuntimes();

@@ -43,7 +43,7 @@ export function createPathLeaseState(
 export function withAppOwnedLease(
   current: PathLeaseState,
   appPath: string,
-  runtimeId: string,
+  runtimeId: string | null,
   now: () => Date = () => new Date(),
 ): PathLeaseState {
   const normalizedAppPath = normalizeWindowsPath(appPath);

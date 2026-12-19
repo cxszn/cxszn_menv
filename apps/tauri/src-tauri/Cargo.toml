@@ -2,14 +2,19 @@
 name = "cxszn-menv-tauri"
 version.workspace = true
 edition.workspace = true
+default-run = "MEnv"
 
 [lib]
 name = "cxszn_menv_tauri_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "cxszn-menv"
+name = "MEnv"
 path = "src/main.rs"
+
+[[bin]]
+name = "cxszn-menv"
+path = "src/cli.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.0.0", features = [] }

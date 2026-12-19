@@ -54,6 +54,9 @@ impl<S: EnvironmentStore, P: UserPathStore> Orchestrator<S, P> {
         &self,
         plan: &ChangePlan,
     ) -> Result<ConfirmationToken, ApplicationError> {
+        if plan.php_site.is_some() != plan.request.action.is_php_site() {
+            return Err(ApplicationError::PlanTampered);
+        }
         if !matches!(
             plan.request.action,
             ChangeAction::Install | ChangeAction::Register

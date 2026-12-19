@@ -1,7 +1,7 @@
 //! Read-only PHP discovery and verification for Windows.
 //!
 //! This adapter never registers, copies, deletes, or enables a PHP executable.
-//! It probes an explicit absolute `php.exe` path with `-n` and `--ini`, keeps
+//! It probes an explicit absolute `php.exe` path with `-n`, keeps
 //! every discovered record disabled, and reports unsupported versions instead
 //! of pretending that they are installable.
 
@@ -13,12 +13,53 @@ use cxszn_menv_ports::{PortError, RuntimeProvider, ScanRequest, VerifyPathReques
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_COMMON_SCAN_DEPTH: usize = 2;
+
+#[cfg(all(test, windows))]
+#[test]
+fn client_php_discovery_keeps_unregistered_files_external() {
+    let root = std::env::temp_dir().join(format!("menv-client-discovery-{}", std::process::id()));
+    let php = root.join("env").join("php");
+    let entrypoint = php.join("8.6.1").join("php.exe");
+    let legacy = root.join("versions").join("php");
+    let legacy_entrypoint = legacy.join("8.6.1").join("x86_64").join("php.exe");
+    for path in [
+        &entrypoint,
+        &php.join("8.6").join("php.exe"),
+        &php.join("8.6.2").join("x64").join("php.exe"),
+        &php.join(".8.6.3.fixture.incoming").join("php.exe"),
+        &legacy_entrypoint,
+        &legacy
+            .join("8.6.2")
+            .join(".x86_64.fixture.retired")
+            .join("php.exe"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"discovery fixture only").unwrap();
+    }
+    let mut candidates = Vec::new();
+    collect_client_php_candidates(&root, &mut candidates, &mut HashSet::new());
+    collect_php_candidates(
+        &legacy,
+        0,
+        RuntimeSource::CommonLocation,
+        &mut candidates,
+        &mut HashSet::new(),
+    );
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        candidates,
+        vec![
+            (entrypoint, RuntimeSource::CommonLocation),
+            (legacy_entrypoint, RuntimeSource::CommonLocation),
+        ]
+    );
+}
 
 #[derive(Default)]
 pub struct WindowsPhpProvider;
@@ -51,7 +92,11 @@ impl RuntimeProvider for WindowsPhpProvider {
                 push_candidate(&mut candidates, &mut seen, path, RuntimeSource::SystemPath);
             }
             if request.include_common_locations {
-                for (root, source) in common_roots() {
+                let client_root = crate::catalog::client_directory().ok();
+                if let Some(root) = client_root.as_deref() {
+                    collect_client_php_candidates(root, &mut candidates, &mut seen);
+                }
+                for (root, source) in common_roots(client_root.as_deref()) {
                     collect_php_candidates(&root, 0, source, &mut candidates, &mut seen);
                 }
             }
@@ -123,12 +168,12 @@ impl WindowsPhpProvider {
         if version.is_none() {
             diagnostics.push("PHP version could not be parsed from probe output.".to_owned());
         } else if !supported {
-            diagnostics.push("This PHP version is outside the supported 5.6–8.5 range.".to_owned());
+            diagnostics.push("This PHP version is outside the supported 5.6–8.6 range.".to_owned());
         }
 
         let ini = if output.status.success() && version.is_some() {
-            match run_bounded(&executable, &["--ini"]) {
-                Ok(ini_output) => parse_ini(&text(&ini_output.stdout), &text(&ini_output.stderr)),
+            match inventory_ini(&executable) {
+                Ok(info) => info,
                 Err(error) => {
                     diagnostics.push(format!("PHP ini probe failed: {error}"));
                     RuntimeIniInfo {
@@ -145,7 +190,7 @@ impl WindowsPhpProvider {
         };
 
         let normalized = executable.to_string_lossy().replace('/', "\\");
-        let id = RuntimeId::new(format!("php:win:{}", normalized.to_ascii_lowercase()))
+        let id = RuntimeId::windows_php(&normalized)
             .map_err(|_| PortError::InvalidPath("PHP path is too long".to_owned()))?;
         let mut record = RuntimeRecord::discovered(
             id,
@@ -187,19 +232,14 @@ impl WindowsPhpProvider {
 }
 
 #[cfg(windows)]
-fn common_roots() -> Vec<(PathBuf, RuntimeSource)> {
+fn common_roots(client_root: Option<&Path>) -> Vec<(PathBuf, RuntimeSource)> {
     let mut roots = vec![(PathBuf::from(r"C:\php"), RuntimeSource::CommonLocation)];
     for variable in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(value) = std::env::var_os(variable) {
             let root = PathBuf::from(value);
-            let managed_source = if variable == "LOCALAPPDATA" {
-                RuntimeSource::ManagedCatalog
-            } else {
-                RuntimeSource::CommonLocation
-            };
             roots.push((
                 root.join("cxszn-menv").join("versions").join("php"),
-                managed_source,
+                RuntimeSource::CommonLocation,
             ));
             roots.push((root.join("PHP"), RuntimeSource::CommonLocation));
         }
@@ -208,27 +248,50 @@ fn common_roots() -> Vec<(PathBuf, RuntimeSource)> {
     // `<drive>:\App\Code_Tool\cxszn_menv`, also inspect the sibling
     // `<drive>:\App\Env\php` tree. This remains read-only and is derived from
     // the actual executable location instead of hard-coding a machine path.
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(install_dir) = executable.parent() {
+    if let Some(install_dir) = client_root {
+        roots.push((
+            install_dir.join("versions").join("php"),
+            RuntimeSource::CommonLocation,
+        ));
+        if let Some(app_root) = install_dir.parent().and_then(Path::parent) {
             roots.push((
-                install_dir.join("versions").join("php"),
-                RuntimeSource::ManagedCatalog,
+                app_root.join("Env").join("php"),
+                RuntimeSource::CommonLocation,
             ));
-            if let Some(tool_dir) = install_dir.parent() {
-                if let Some(app_root) = tool_dir.parent() {
-                    roots.push((
-                        app_root.join("Env").join("php"),
-                        RuntimeSource::CommonLocation,
-                    ));
-                    roots.push((
-                        app_root.join("env").join("php"),
-                        RuntimeSource::CommonLocation,
-                    ));
-                }
-            }
+            roots.push((
+                app_root.join("env").join("php"),
+                RuntimeSource::CommonLocation,
+            ));
         }
     }
     roots
+}
+
+#[cfg(windows)]
+fn collect_client_php_candidates(
+    client_root: &Path,
+    candidates: &mut Vec<(PathBuf, RuntimeSource)>,
+    seen: &mut HashSet<String>,
+) {
+    let root = client_root.join("env").join("php");
+    if crate::php_ini::ensure_no_reparse(&root, false).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(crate::catalog::is_full_php_version)
+        {
+            let executable = entry.path().join("php.exe");
+            if crate::php_ini::ensure_no_reparse(&executable, false).is_ok() {
+                push_candidate(candidates, seen, executable, RuntimeSource::CommonLocation);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -253,7 +316,7 @@ fn collect_php_candidates(
                 .is_some_and(|name| name.eq_ignore_ascii_case("php.exe"))
         {
             push_candidate(candidates, seen, path, source.clone());
-        } else if path.is_dir() {
+        } else if path.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
             collect_php_candidates(&path, depth + 1, source.clone(), candidates, seen);
         }
     }
@@ -332,9 +395,43 @@ fn is_local_absolute(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
+fn inventory_ini(executable: &Path) -> Result<RuntimeIniInfo, PortError> {
+    // Looking up a configuration must not execute third-party extensions.
+    let path = crate::php_ini::version_ini_path(executable)?;
+    Ok(if path.is_file() {
+        RuntimeIniInfo {
+            source: RuntimeIniSource::Explicit,
+            path: Some(path.to_string_lossy().into_owned()),
+        }
+    } else {
+        RuntimeIniInfo {
+            source: RuntimeIniSource::None,
+            path: None,
+        }
+    })
+}
+
+#[cfg(windows)]
+pub fn verify_site_version(executable: &Path, expected: &str) -> Result<(), PortError> {
+    // A manual installation may have changed in place since the last scan.
+    let executable = normalize_php_path(executable)?;
+    let output = run_bounded(&executable, &["-n", "-v"])
+        .map_err(|_| PortError::PhpSiteBindingUnavailable)?;
+    if !output.status.success() || parse_version(&text(&output.stdout)).as_deref() != Some(expected)
+    {
+        return Err(PortError::PhpSiteBindingUnavailable);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn run_bounded(executable: &Path, args: &[&str]) -> Result<Output, PortError> {
-    let mut child = Command::new(executable)
-        .args(args)
+    run_probe(crate::console::background_command(executable).args(args))
+}
+
+#[cfg(windows)]
+pub(crate) fn run_probe(command: &mut std::process::Command) -> Result<Output, PortError> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -370,7 +467,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn parse_version(output: &str) -> Option<String> {
+pub(crate) fn parse_version(output: &str) -> Option<String> {
     let marker = output.find("PHP ")?;
     let value = &output[marker + 4..];
     let version: String = value
@@ -393,10 +490,10 @@ fn is_supported_version(version: &str) -> bool {
     ) else {
         return false;
     };
-    (major == 5 && minor == 6) || (major == 7 && minor <= 4) || (major == 8 && minor <= 5)
+    (major == 5 && minor == 6) || (major == 7 && minor <= 4) || (major == 8 && minor <= 6)
 }
 
-fn parse_architecture(output: &str) -> Architecture {
+pub(crate) fn parse_architecture(output: &str) -> Architecture {
     let lower = output.to_ascii_lowercase();
     if lower.contains("arm64") {
         Architecture::Arm64
@@ -409,7 +506,7 @@ fn parse_architecture(output: &str) -> Architecture {
     }
 }
 
-fn parse_thread_safety(output: &str) -> PhpThreadSafety {
+pub(crate) fn parse_thread_safety(output: &str) -> PhpThreadSafety {
     let upper = output.to_ascii_uppercase();
     if upper.contains("NTS") {
         PhpThreadSafety::Nts
@@ -420,7 +517,7 @@ fn parse_thread_safety(output: &str) -> PhpThreadSafety {
     }
 }
 
-fn parse_ini(stdout: &str, stderr: &str) -> RuntimeIniInfo {
+pub(crate) fn parse_ini(stdout: &str, stderr: &str) -> RuntimeIniInfo {
     let combined = format!("{stdout}\n{stderr}");
     let Some(line) = combined.lines().find(|line| {
         line.to_ascii_lowercase()
@@ -451,7 +548,7 @@ fn parse_ini(stdout: &str, stderr: &str) -> RuntimeIniInfo {
     }
 }
 
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_secs())
@@ -463,12 +560,29 @@ fn now_iso() -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn inventory_reads_only_local_ini_metadata_without_running_configuration() {
+        let root = std::env::temp_dir().join(format!("ini-scan-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let exe = root.join("php.exe");
+        fs::write(&exe, b"not a program").unwrap();
+        assert_eq!(inventory_ini(&exe).unwrap().source, RuntimeIniSource::None);
+        let ini = root.join("php.ini");
+        fs::write(&ini, b"memory_limit=96M").unwrap();
+        let info = inventory_ini(&exe).unwrap();
+        assert_eq!(info.source, RuntimeIniSource::Explicit);
+        assert_eq!(info.path.as_deref(), ini.to_str());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn parses_supported_php_versions_and_rejects_out_of_range() {
         assert_eq!(parse_version("PHP 8.5.11 (cli)"), Some("8.5.11".to_owned()));
         assert!(is_supported_version("5.6.40"));
         assert!(is_supported_version("8.5.11"));
-        assert!(!is_supported_version("8.6.0"));
+        assert!(is_supported_version("8.6.1"));
+        assert!(!is_supported_version("8.7.0"));
     }
 
     #[test]

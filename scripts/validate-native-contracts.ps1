@@ -2,7 +2,7 @@
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
-foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel')) {
+foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel', 'native-change-plan', 'native-web-service', 'native-php-ini')) {
     $schema = Join-Path $RepoRoot "crates/application/schema/$contract.schema.json"
     $fixturePath = Join-Path $RepoRoot "crates/application/schema/fixtures/$contract.cases.json"
     $cases = Get-Content -LiteralPath $fixturePath -Raw | ConvertFrom-Json -AsHashtable
@@ -11,13 +11,39 @@ foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel
         throw "$contract shape fixture does not match its schema."
     }
 
-    foreach ($case in $cases.invalid) {
-        $value = $validJson | ConvertFrom-Json -AsHashtable
-        if ($case.ContainsKey('remove')) { $value.Remove($case.remove) }
-        if ($case.ContainsKey('set')) {
-            foreach ($key in $case.set.Keys) { $value[$key] = $case.set[$key] }
+    $validVariants = @{}
+    foreach ($variant in $cases.variants) {
+        if ($variant.ContainsKey('value')) {
+            $value = $variant.value
+        } else {
+            $value = $validJson | ConvertFrom-Json -AsHashtable
+            foreach ($key in $variant.set.Keys) { $value[$key] = $variant.set[$key] }
+            foreach ($key in $variant.remove) { $value.Remove($key) }
         }
-        $json = $value | ConvertTo-Json -Depth 10 -Compress
+        $variantJson = ConvertTo-Json -InputObject $value -Depth 10 -Compress
+        if (-not (Test-Json -Json $variantJson -SchemaFile $schema)) {
+            throw "$contract rejected valid fixture: $($variant.name)"
+        }
+        $validVariants.Add($variant.name, $variantJson)
+    }
+    foreach ($case in $cases.invalid) {
+        $baseJson = $validJson
+        if ($case.ContainsKey('variant')) {
+            if (-not $validVariants.ContainsKey($case.variant)) {
+                throw "$contract invalid fixture references an unknown variant: $($case.name)"
+            }
+            $baseJson = $validVariants[$case.variant]
+        }
+        if ($case.ContainsKey('value')) {
+            $value = $case.value
+        } else {
+            $value = $baseJson | ConvertFrom-Json -AsHashtable
+            if ($case.ContainsKey('remove')) { $value.Remove($case.remove) }
+            if ($case.ContainsKey('set')) {
+                foreach ($key in $case.set.Keys) { $value[$key] = $case.set[$key] }
+            }
+        }
+        $json = ConvertTo-Json -InputObject $value -Depth 10 -Compress
         if (Test-Json -Json $json -SchemaFile $schema -ErrorAction SilentlyContinue) {
             throw "$contract schema accepted invalid fixture: $($case.name)"
         }
@@ -33,5 +59,5 @@ foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel
         }
         $negativeCount++
     }
-    Write-Output "Validated $contract schema: 1 valid shape / $negativeCount invalid shapes. Authorization is verified separately by application tests."
+    Write-Output "Validated $contract schema: $(1 + $cases.variants.Count) valid shapes / $negativeCount invalid shapes. Authorization is verified separately by application tests."
 }

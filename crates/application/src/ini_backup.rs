@@ -20,21 +20,20 @@ impl<S: EnvironmentStore, P: UserPathStore> Orchestrator<S, P> {
     ) -> Result<(), ApplicationError> {
         let runtime_id = backup_runtime_id(plan)?;
         let snapshot = self.store.load()?;
-        let source = snapshot
+        let runtime = snapshot
             .runtimes
             .iter()
             .find(|runtime| &runtime.id == runtime_id)
-            .ok_or(ApplicationError::RuntimeNotFound)?
-            .ini
-            .path
-            .as_deref()
+            .ok_or(ApplicationError::RuntimeNotFound)?;
+        let source = backup_store
+            .source_path(Path::new(&runtime.executable_path), None)?
             .ok_or_else(|| {
                 PortError::InvalidPath("php.ini was not found for this runtime".into())
             })?;
-        let contents = backup_store.read_source(Path::new(source))?;
+        let contents = backup_store.read_source(&source)?;
         check_ini_size(&contents)?;
         plan.backup_source = Some(BackupSourceBinding {
-            path: source.to_owned(),
+            path: source.to_string_lossy().into_owned(),
             sha256: hash_bytes(&contents),
         });
         plan.plan_hash = hash_plan(plan)?;
@@ -76,9 +75,8 @@ impl<S: EnvironmentStore, P: UserPathStore> Orchestrator<S, P> {
                 .iter()
                 .find(|r| &r.id == runtime_id)
                 .ok_or(ApplicationError::RuntimeNotFound)?;
-            if runtime.ini.path.as_deref().map(normalize_runtime_path)
-                != Some(normalize_runtime_path(&binding.path))
-            {
+            let source = backup_store.source_path(Path::new(&runtime.executable_path), None)?;
+            if source.as_deref() != Some(Path::new(&binding.path)) {
                 return Err(ApplicationError::StateChanged);
             }
             let contents = backup_store.read_source(Path::new(&binding.path))?;
@@ -125,14 +123,14 @@ fn backup_runtime_id(plan: &ChangePlan) -> Result<&RuntimeId, ApplicationError> 
         .ok_or(ApplicationError::MissingRuntimeId)
 }
 
-fn check_ini_size(contents: &[u8]) -> Result<(), ApplicationError> {
+pub(super) fn check_ini_size(contents: &[u8]) -> Result<(), ApplicationError> {
     if contents.len() > MAX_INI_BYTES {
-        return Err(PortError::InvalidPath("php.ini exceeds the 4 MiB backup limit".into()).into());
+        return Err(PortError::InvalidPath("php.ini exceeds the 4 MiB limit".into()).into());
     }
     Ok(())
 }
 
-fn verify_artifact(
+pub(super) fn verify_artifact(
     artifact: &IniBackupArtifact,
     binding: &BackupSourceBinding,
 ) -> Result<(), ApplicationError> {

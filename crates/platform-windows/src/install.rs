@@ -44,6 +44,8 @@ struct InstallJournalEntry<'a> {
     file_name: &'a str,
     expected_sha256: &'a str,
     managed_directory: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_id: Option<&'a str>,
     error: Option<&'a str>,
 }
 
@@ -145,6 +147,15 @@ pub fn append_install_journal(
     stage: &str,
     error: Option<&str>,
 ) -> Result<(), InstallError> {
+    append_install_journal_for_plan(spec, stage, error, None)
+}
+
+pub fn append_install_journal_for_plan(
+    spec: &PhpArtifactInstallSpec,
+    stage: &str,
+    error: Option<&str>,
+    plan_id: Option<&str>,
+) -> Result<(), InstallError> {
     let Some(path) = spec.journal_path.as_ref() else {
         return Ok(());
     };
@@ -152,8 +163,12 @@ pub fn append_install_journal(
         .parent()
         .ok_or_else(|| InstallError::InvalidMetadata("journal path has no parent".to_owned()))?;
     #[cfg(windows)]
+    reject_reparse_ancestors(path, "install journal")?;
+    #[cfg(windows)]
     fs::create_dir_all(parent)
         .map_err(|value| InstallError::Filesystem(format!("create journal directory: {value}")))?;
+    #[cfg(windows)]
+    reject_reparse_ancestors(path, "install journal")?;
     #[cfg(not(windows))]
     let _ = parent;
     let entry = InstallJournalEntry {
@@ -166,6 +181,7 @@ pub fn append_install_journal(
         file_name: &spec.file_name,
         expected_sha256: &spec.expected_sha256,
         managed_directory: spec.managed_directory.to_string_lossy().replace('/', "\\"),
+        plan_id,
         error,
     };
     let mut line = serde_json::to_vec(&entry)
@@ -218,35 +234,47 @@ fn should_mirror_install_journal(path: &Path) -> bool {
 pub fn install_php_artifact(
     spec: &PhpArtifactInstallSpec,
 ) -> Result<InstalledPhpArtifact, InstallError> {
+    install_php_artifact_for_plan(spec, None)
+}
+
+pub fn install_php_artifact_for_plan(
+    spec: &PhpArtifactInstallSpec,
+    plan_id: Option<&str>,
+) -> Result<InstalledPhpArtifact, InstallError> {
     validate_install_spec(spec)?;
     #[cfg(not(windows))]
     {
-        let _ = spec;
+        let _ = (spec, plan_id);
         Err(InstallError::UnsupportedPlatform)
     }
     #[cfg(windows)]
     {
-        install_windows(spec)
+        install_windows(spec, plan_id, None).map(|(artifact, _, _)| artifact)
     }
 }
 
 #[cfg(windows)]
-fn install_windows(spec: &PhpArtifactInstallSpec) -> Result<InstalledPhpArtifact, InstallError> {
-    validate_windows_install_paths(spec)?;
-    append_install_journal(spec, "planned", None)?;
+pub(crate) fn install_php_upgrade(
+    spec: &PhpArtifactInstallSpec,
+    plan_id: &str,
+    inherited_ini: Option<&str>,
+) -> Result<(String, Vec<u8>), InstallError> {
+    validate_install_spec(spec)?;
+    install_windows(spec, Some(plan_id), inherited_ini).map(|(_, identity, ini)| (identity, ini))
+}
+
+#[cfg(windows)]
+fn install_windows(
+    spec: &PhpArtifactInstallSpec,
+    plan_id: Option<&str>,
+    inherited_ini: Option<&str>,
+) -> Result<(InstalledPhpArtifact, String, Vec<u8>), InstallError> {
+    check_php_install_destination(spec)?;
+    append_install_journal_for_plan(spec, "planned", None, plan_id)?;
     fs::create_dir_all(&spec.staging_root)
         .map_err(|error| InstallError::Filesystem(format!("create staging root: {error}")))?;
-    let staging_root = fs::canonicalize(&spec.staging_root)
-        .map_err(|error| InstallError::Filesystem(format!("resolve staging root: {error}")))?;
-    if is_reparse(&staging_root)? {
-        return Err(InstallError::UnsafeArchive(
-            "staging root must not be a reparse point".to_owned(),
-        ));
-    }
-    if spec.managed_directory.exists() {
-        return Err(InstallError::ManagedVersionExists);
-    }
-    let stage = staging_root.join(format!(
+    reject_reparse_ancestors(&spec.staging_root, "staging_root")?;
+    let stage = spec.staging_root.join(format!(
         ".php-install-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -254,44 +282,42 @@ fn install_windows(spec: &PhpArtifactInstallSpec) -> Result<InstalledPhpArtifact
             .map(|duration| duration.as_nanos())
             .unwrap_or_default()
     ));
-    if stage.exists() {
-        return Err(InstallError::Filesystem(
-            "staging operation directory already exists".to_owned(),
-        ));
-    }
-    fs::create_dir_all(&stage)
+    fs::create_dir(&stage)
         .map_err(|error| InstallError::Filesystem(format!("create staging directory: {error}")))?;
-    append_install_journal(spec, "staged", None)?;
-    let result = install_windows_staged(spec, &stage);
+    let result = append_install_journal_for_plan(spec, "staged", None, plan_id)
+        .and_then(|_| install_windows_staged(spec, &stage, plan_id, inherited_ini));
     // The managed directory is atomically published outside staging. Remove
     // the operation directory after both success and failure so a later
     // catalog install in the same process cannot inherit stale staging state.
     let cleanup_result = fs::remove_dir_all(&stage);
-    if result.is_ok() {
+    if let Ok((_, identity, _)) = &result {
         if let Err(error) = cleanup_result {
-            let _ = append_install_journal(spec, "published", None);
+            let _ = append_install_journal_for_plan(spec, "published", None, plan_id);
             return Err(InstallError::Filesystem(format!(
                 "clean staging operation directory: {error}"
             )));
         }
-        if let Err(journal_error) = append_install_journal(spec, "published", None) {
+        if let Err(journal_error) =
+            append_install_journal_for_plan(spec, "published", None, plan_id)
+        {
             // The managed directory was created by this operation, but the
             // durable recovery marker could not be written. Remove the new
             // directory before surfacing the failure so a restart cannot see
             // an untracked half-complete installation.
-            let rollback = fs::remove_dir_all(&spec.managed_directory);
+            let rollback =
+                crate::php_files::remove_created(&spec.managed_directory, Some(identity));
             let rollback_detail = match rollback {
                 Ok(()) => "new managed directory rolled back".to_owned(),
                 Err(error) => format!("failed to roll back managed directory: {error}"),
             };
             let message =
                 format!("write published install journal: {journal_error}; {rollback_detail}");
-            let _ = append_install_journal(spec, "failed", Some(&message));
+            let _ = append_install_journal_for_plan(spec, "failed", Some(&message), plan_id);
             return Err(InstallError::Filesystem(message));
         }
     }
     if let Err(error) = &result {
-        let _ = append_install_journal(spec, "failed", Some(&error.to_string()));
+        let _ = append_install_journal_for_plan(spec, "failed", Some(&error.to_string()), plan_id);
     }
     result
 }
@@ -329,6 +355,40 @@ fn validate_windows_install_paths(spec: &PhpArtifactInstallSpec) -> Result<(), I
 }
 
 #[cfg(windows)]
+pub fn check_php_install_destination(spec: &PhpArtifactInstallSpec) -> Result<(), InstallError> {
+    validate_windows_install_paths(spec)?;
+    match fs::symlink_metadata(&spec.managed_directory) {
+        Ok(_) => return Err(InstallError::ManagedVersionExists),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(InstallError::Filesystem(format!(
+                "check PHP install destination: {error}"
+            )))
+        }
+    }
+    // The catalog journal binds the state root as <data>\operations\php\<version>\install.jsonl.
+    if let Some(journal) = &spec.journal_path {
+        if let Some(root) = journal.ancestors().nth(4).filter(|root| {
+            journal.file_name() == Some("install.jsonl".as_ref())
+                && journal.starts_with(root.join(r"operations\php"))
+        }) {
+            let mirror =
+                crate::php_ini::php_ini_path(root, &spec.managed_directory.join("php.exe"))
+                    .map_err(|error| InstallError::Filesystem(error.to_string()))?;
+            if mirror
+                .try_exists()
+                .map_err(|error| InstallError::Filesystem(error.to_string()))?
+            {
+                return Err(InstallError::Filesystem(
+                    "目标 PHP 仍有关联的旧配置。请先处理旧配置，再重新安装。".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn reject_reparse_ancestors(path: &Path, label: &str) -> Result<(), InstallError> {
     let mut current = Some(path);
     while let Some(candidate) = current {
@@ -356,8 +416,10 @@ fn reject_reparse_ancestors(path: &Path, label: &str) -> Result<(), InstallError
 fn install_windows_staged(
     spec: &PhpArtifactInstallSpec,
     stage: &Path,
-) -> Result<InstalledPhpArtifact, InstallError> {
-    append_install_journal(spec, "downloading", None)?;
+    plan_id: Option<&str>,
+    inherited_ini: Option<&str>,
+) -> Result<(InstalledPhpArtifact, String, Vec<u8>), InstallError> {
+    append_install_journal_for_plan(spec, "downloading", None, plan_id)?;
     let archive_path = stage.join(&spec.file_name);
     let mut archive_file = OpenOptions::new()
         .write(true)
@@ -415,41 +477,92 @@ fn install_windows_staged(
     if actual_sha != spec.expected_sha256.to_ascii_lowercase() {
         return Err(InstallError::HashMismatch);
     }
-    append_install_journal(spec, "verifying", None)?;
+    append_install_journal_for_plan(spec, "verifying", None, plan_id)?;
     drop(archive_file);
 
     let extracted = stage.join("extracted");
     fs::create_dir(&extracted)
         .map_err(|error| InstallError::Filesystem(format!("create extraction root: {error}")))?;
     extract_zip_safely(&archive_path, &extracted)?;
+    let (identity, ini) = publish_extracted(spec, &extracted, inherited_ini)?;
+    let _ = fs::remove_file(&archive_path);
+    Ok((
+        InstalledPhpArtifact {
+            managed_directory: spec.managed_directory.clone(),
+            downloaded_size_bytes: total,
+            sha256: actual_sha,
+        },
+        identity,
+        ini,
+    ))
+}
+
+#[cfg(windows)]
+fn publish_extracted(
+    spec: &PhpArtifactInstallSpec,
+    extracted: &Path,
+    inherited_ini: Option<&str>,
+) -> Result<(String, Vec<u8>), InstallError> {
+    use crate::php_files::{entry_identity, Access};
+    use crate::php_ini::{initialize_ini_template, local_path, read_ini};
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
     let entrypoint = extracted.join(&spec.entrypoint);
     if !entrypoint.is_file() || is_reparse(&entrypoint)? {
         return Err(InstallError::EntrypointMissing);
     }
+    reject_reparse_ancestors(extracted, "extraction root")?;
+    let ini = match inherited_ini {
+        Some(text) => text.as_bytes().to_vec(),
+        None => {
+            let ext = local_path(&spec.managed_directory.join("ext"))
+                .map_err(|error| InstallError::InvalidMetadata(error.to_string()))?;
+            initialize_ini_template(&extracted.join("php.ini-development"), &ext)
+                .map_err(|error| InstallError::UnsafeArchive(error.to_string()))?
+                .into_bytes()
+        }
+    };
+    let target_ini = extracted.join("php.ini");
+    if extracted
+        .join("php-cli.ini")
+        .try_exists()
+        .map_err(|error| InstallError::Filesystem(error.to_string()))?
+    {
+        return Err(InstallError::UnsafeArchive("unexpected php-cli.ini".into()));
+    }
+    File::create_new(target_ini)
+        .and_then(|mut file| file.write_all(&ini).and_then(|_| file.sync_all()))
+        .map_err(|error| InstallError::Filesystem(format!("initialize php.ini: {error}")))?;
+    let identity = entry_identity(extracted, Access::Inspect)
+        .map_err(|error| InstallError::Filesystem(error.to_string()))?;
     let managed_parent = spec.managed_directory.parent().ok_or_else(|| {
         InstallError::InvalidMetadata("managed_directory has no parent".to_owned())
     })?;
     fs::create_dir_all(managed_parent)
         .map_err(|error| InstallError::Filesystem(format!("create managed parent: {error}")))?;
-    let managed_parent_resolved = fs::canonicalize(managed_parent)
-        .map_err(|error| InstallError::Filesystem(format!("resolve managed parent: {error}")))?;
-    if is_reparse(&managed_parent_resolved)? {
-        return Err(InstallError::UnsafeArchive(
-            "managed parent must not be a reparse point".to_owned(),
-        ));
+    check_php_install_destination(spec)?;
+    unsafe {
+        MoveFileExW(
+            &HSTRING::from(extracted.as_os_str()),
+            &HSTRING::from(spec.managed_directory.as_os_str()),
+            MOVEFILE_WRITE_THROUGH,
+        )
     }
-    if spec.managed_directory.exists() {
-        return Err(InstallError::ManagedVersionExists);
-    }
-    fs::rename(&extracted, &spec.managed_directory).map_err(|error| {
+    .map_err(|error| {
         InstallError::Filesystem(format!("atomically publish managed version: {error}"))
     })?;
-    let _ = fs::remove_file(&archive_path);
-    Ok(InstalledPhpArtifact {
-        managed_directory: spec.managed_directory.clone(),
-        downloaded_size_bytes: total,
-        sha256: actual_sha,
-    })
+    if entry_identity(&spec.managed_directory, Access::Inspect)
+        .map_err(|error| InstallError::Filesystem(error.to_string()))?
+        != identity
+        || read_ini(&spec.managed_directory.join("php.ini"), ini.len() as u64).as_deref()
+            != Ok(ini.as_slice())
+    {
+        return Err(InstallError::Filesystem(
+            "发布后的 PHP 文件已改变，请检查保留的版本目录。".to_owned(),
+        ));
+    }
+    Ok((identity, ini))
 }
 
 #[cfg(windows)]
@@ -594,6 +707,114 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn existing_client_version_is_not_modified_or_journaled() {
+        let root =
+            std::env::temp_dir().join(format!("menv-existing-version-{}", std::process::id()));
+        let catalog = crate::catalog::embedded_php_catalog().unwrap();
+        let spec = crate::catalog::create_client_php_install_spec(
+            &catalog,
+            "php-8.5.11-nts-x64",
+            &root.join("data"),
+            &root.join("app"),
+        )
+        .unwrap();
+        fs::create_dir_all(&spec.managed_directory).unwrap();
+        let executable = spec.managed_directory.join("php.exe");
+        fs::write(&executable, b"unrelated PHP executable").unwrap();
+        let result = install_php_artifact_for_plan(&spec, Some("test-plan"));
+        let bytes = fs::read(&executable).unwrap();
+        let untouched_staging = !spec.staging_root.exists();
+        let untouched_journal = !spec.journal_path.unwrap().exists();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, Err(InstallError::ManagedVersionExists));
+        assert_eq!(bytes, b"unrelated PHP executable");
+        assert!(untouched_staging && untouched_journal);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn leftover_legacy_config_blocks_reinstall_without_writes() {
+        let root =
+            std::env::temp_dir().join(format!("menv-existing-config-{}", std::process::id()));
+        let data = root.join("data");
+        let catalog = crate::catalog::embedded_php_catalog().unwrap();
+        let spec = crate::catalog::create_client_php_install_spec(
+            &catalog,
+            "php-8.5.11-nts-x64",
+            &data,
+            &root.join("app"),
+        )
+        .unwrap();
+        let old_ini =
+            crate::php_ini::php_ini_path(&data, &spec.managed_directory.join("php.exe")).unwrap();
+        fs::create_dir_all(old_ini.parent().unwrap()).unwrap();
+        fs::write(&old_ini, b"memory_limit=128M").unwrap();
+        let result = check_php_install_destination(&spec);
+        let untouched = !spec.staging_root.exists()
+            && !spec.managed_directory.exists()
+            && !spec.journal_path.unwrap().exists();
+        let content = fs::read(old_ini).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err() && untouched);
+        assert_eq!(content, b"memory_limit=128M");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishes_local_ini_with_the_new_version_and_keeps_the_template() {
+        use crate::php_files::{entry_identity, Access};
+
+        let root =
+            std::env::temp_dir().join(format!("menv-publish-local-ini-{}", std::process::id()));
+        let catalog = crate::catalog::embedded_php_catalog().unwrap();
+        let template = b"[PHP]\r\n; extension_dir = \"ext\"\r\nmemory_limit = 128M\r\n";
+        for (version, inherited) in [
+            ("php-7.4.33-nts-x64", None),
+            (
+                "php-8.3.38-nts-x64",
+                Some("; user comment\r\nmemory_limit=512M\r\n"),
+            ),
+        ] {
+            let spec = crate::catalog::create_client_php_install_spec(
+                &catalog,
+                version,
+                &root.join("data"),
+                &root.join("MEnv Client"),
+            )
+            .unwrap();
+            let extracted = spec.staging_root.join("extracted");
+            fs::create_dir_all(&extracted).unwrap();
+            fs::write(extracted.join("php.exe"), b"test fixture").unwrap();
+            fs::write(extracted.join("php.ini-development"), template).unwrap();
+            let occupied = extracted.join("php.ini");
+            fs::write(&occupied, b"preserve existing config").unwrap();
+            assert!(publish_extracted(&spec, &extracted, inherited).is_err());
+            assert_eq!(fs::read(&occupied).unwrap(), b"preserve existing config");
+            assert!(!spec.managed_directory.exists());
+            fs::remove_file(occupied).unwrap();
+            let (identity, ini) = publish_extracted(&spec, &extracted, inherited).unwrap();
+            let target = &spec.managed_directory;
+            assert_eq!(entry_identity(target, Access::Inspect).unwrap(), identity);
+            assert!(!extracted.exists());
+            assert_eq!(
+                fs::read(target.join("php.ini-development")).unwrap(),
+                template
+            );
+            assert_eq!(fs::read(target.join("php.ini")).unwrap(), ini);
+            if let Some(inherited) = inherited {
+                assert_eq!(ini, inherited.as_bytes());
+            } else {
+                let extension_dir =
+                    format!("extension_dir = \"{}\"\r\n", target.join("ext").display());
+                assert!(ini.starts_with(extension_dir.as_bytes()) && ini.ends_with(template));
+            }
+        }
+        assert!(!root.join("data").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn rejects_zip_slip_absolute_and_device_members() {
         for path in [
@@ -623,22 +844,11 @@ mod tests {
         }
         let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
             .join("cxszn-menv")
-            .join("acceptance-install-test");
-        if root.exists() {
-            fs::remove_dir_all(&root).expect("remove prior acceptance directory");
-        }
-        let spec = PhpArtifactInstallSpec {
-            url: "https://downloads.php.net/~windows/releases/php-8.5.11-nts-Win32-vs17-x64.zip"
-                .to_owned(),
-            file_name: "php-8.5.11-nts-Win32-vs17-x64.zip".to_owned(),
-            expected_size_bytes: 36_048_897,
-            expected_sha256: "0ea96e0d2b9b737a6036f05cf4e95c49313faa6d0f27bd97edb2742503f0c043"
-                .to_owned(),
-            staging_root: root.join("staging"),
-            managed_directory: root.join("versions").join("php-8.5.11-x86_64"),
-            entrypoint: "php.exe".to_owned(),
-            journal_path: Some(root.join("operations").join("php-8.5.11.jsonl")),
-        };
+            .join(format!("acceptance-install-test-{}", std::process::id()));
+        assert!(!root.exists(), "use a fresh, isolated LOCALAPPDATA");
+        let catalog = crate::catalog::embedded_php_catalog().expect("signed PHP catalog");
+        let spec = crate::catalog::create_php_install_spec(&catalog, "php-8.6.1-nts-x64", &root)
+            .expect("official PHP 8.6 install plan");
         let result = install_php_artifact(&spec).expect("official PHP install");
         assert!(result.managed_directory.join("php.exe").is_file());
         let output = std::process::Command::new(result.managed_directory.join("php.exe"))
@@ -646,6 +856,7 @@ mod tests {
             .output()
             .expect("run installed PHP health probe");
         assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).starts_with("PHP 8.6.1 "));
         println!(
             "PHP install acceptance: size={} sha256={} managed={}",
             result.downloaded_size_bytes,

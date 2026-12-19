@@ -131,6 +131,11 @@ fn registration_prompt_displays_verified_payload_even_when_runtime_id_is_unchang
         expires_at_epoch_seconds: now + 300,
         snapshot_hash: "fixture-snapshot".to_owned(),
         backup_source: None,
+        ini_save: None,
+        php_commands: None,
+        php_upgrade: None,
+        php_site: None,
+        php_files: None,
     };
 
     for path in [r"C:\verified-one\php.exe", r"C:\verified-two\php.exe"] {

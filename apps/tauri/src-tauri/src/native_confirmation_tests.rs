@@ -21,6 +21,11 @@ fn native_plan(action: ChangeAction, runtime_id: Option<RuntimeId>) -> ChangePla
         expires_at_epoch_seconds: now + 300,
         snapshot_hash: snapshot_hash(&EnvironmentSnapshot::default()).expect("snapshot hash"),
         backup_source: None,
+        ini_save: None,
+        php_commands: None,
+        php_upgrade: None,
+        php_site: None,
+        php_files: None,
     }
 }
 

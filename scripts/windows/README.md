@@ -14,11 +14,15 @@ pwsh -NoProfile -File scripts/windows/New-PreviewRelease.ps1 `
 ```
 
 The output directory must not exist. The helper collects the version-matched
-NSIS installer and a ZIP containing only the executable, usage guide, third-party
-notices and source-commit metadata. It reopens the ZIP and checks every entry's
-SHA-256. Publish the two assets plus SHA256SUMS.txt; never archive an entire local
-artifacts directory or include user state. The ZIP requires an existing WebView2
-Runtime and continues to use user AppData for state; it is not a portable data mode.
+NSIS installer and a ZIP with `MEnv.exe` at the root, `bin\cxszn-menv.exe`, the
+Chinese guides and third-party notices under `docs\`, and source-commit metadata.
+It reopens the ZIP and checks every entry's SHA-256. Publish the two assets plus
+SHA256SUMS.txt. The ZIP requires an existing WebView2 Runtime and uses user AppData
+for state.
+
+After building, run `pwsh -NoProfile -File scripts/windows/Test-InstallerLanguages.ps1`
+to check the generated NSIS script and the Simplified Chinese and English
+message files. The check does not run the installer.
 
 ## PHP activation smoke
 
@@ -86,7 +90,7 @@ not part of the script's result:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-PackagedPhpEnableSmoke.ps1 `
-  -InstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-php-ini-backup-cli\cxszn_menv_0.0.2_x64-setup.exe `
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe `
   -PhpPath R:\App\Env\php\php8.5.11\php.exe
 ```
 
@@ -97,29 +101,36 @@ roots:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-SqliteMigrationSmoke.ps1 `
-  -InstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-sqlite-plan-unified\cxszn_menv_0.0.2_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
 ```
 
 ## Installer smoke
 
 `Test-InstallerSmoke.ps1` installs an explicitly supplied NSIS package into a
-new temporary directory, runs the installed release `doctor --json`, then uses
-the package's own uninstaller. It leaves the temporary directory in place if
-the uninstaller fails so the failure can be inspected:
+new temporary directory. It checks the GUI and console executable subsystems
+and the three documentation files under `docs\`. It runs
+`bin\cxszn-menv.exe doctor --json` with isolated AppData, then checks that
+uninstall removes the program files and preserves the contents of test files
+under `env\`, `bin\`, `docs\`, and the install root.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerSmoke.ps1 `
-  -InstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-final\cxszn_menv_0.0.2_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
 ```
 
 `Test-InstallerUpgradeSmoke.ps1` installs a previous preview, overlays the
 current preview into the same temporary directory, runs `doctor --json` after
-both stages, and uninstalls the result:
+both stages, then uninstalls the result. It accepts a previous installer with
+the CLI at the root and checks that the current install uses the new layout,
+removes previous program files from the root and preserves test files through
+upgrade and uninstall. Both installer smokes leave their temporary directories
+at the reported `install_root` for inspection. Run them in a test Windows
+account or a VM since NSIS also changes the current user's install registration.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerUpgradeSmoke.ps1 `
   -PreviousInstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-final\cxszn_menv_0.0.2_x64-setup.exe `
-  -CurrentInstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-cross-volume-catalog-fix\cxszn_menv_0.0.2_x64-setup.exe
+  -CurrentInstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
 ```
 
 1. Run `New-MenvDevSigningCertificate.ps1` to create a short-lived, local

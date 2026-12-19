@@ -122,11 +122,25 @@ pub struct RuntimeIniInfo {
     pub path: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpIniProject {
+    pub project_root: String,
+    pub run_directory: String,
+}
+
 /// A stable runtime identity used by all protocol adapters.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RuntimeId(pub String);
 
 impl RuntimeId {
+    pub fn windows_php(executable: &str) -> Result<Self, DomainError> {
+        Self::new(format!(
+            "php:win:{}",
+            executable.replace('/', "\\").to_ascii_lowercase()
+        ))
+    }
+
     pub fn new(value: impl Into<String>) -> Result<Self, DomainError> {
         let value = value.into();
         if value.trim().is_empty() || value.len() > 256 {
@@ -219,6 +233,8 @@ pub struct PathLeaseState {
     pub enabled: bool,
     pub path: Option<String>,
     pub runtime_id: Option<RuntimeId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub php_commands: std::collections::BTreeMap<String, RuntimeId>,
     pub entries: Vec<String>,
     pub hash: String,
     pub updated_at: Option<String>,
@@ -231,6 +247,7 @@ impl Default for PathLeaseState {
             enabled: false,
             path: None,
             runtime_id: None,
+            php_commands: Default::default(),
             entries: Vec::new(),
             hash: String::new(),
             updated_at: None,
@@ -250,11 +267,127 @@ pub enum EnvironmentScope {
 pub enum EnvironmentChangeAction {
     Register,
     Install,
+    Upgrade,
+    Rollback,
+    Migrate,
+    Uninstall,
     Enable,
     Disable,
     Switch,
     #[serde(rename = "backup-ini")]
     BackupIni,
+    #[serde(rename = "save-ini")]
+    SaveIni,
+    #[serde(rename = "set-default")]
+    SetDefault,
+    #[serde(rename = "save-site")]
+    SaveSite,
+    #[serde(rename = "remove-site")]
+    RemoveSite,
+}
+
+/// Fetch bad ports within the supported site range (https://fetch.spec.whatwg.org/#port-blocking).
+pub fn is_blocked_web_port(port: u16) -> bool {
+    matches!(
+        port,
+        1719 | 1720 | 1723 | 2049 | 3659 | 4045 | 4190 | 5060 | 5061 | 6000 | 6566 | 6665
+            ..=6669 | 6679 | 6697 | 10080
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpSiteProject {
+    pub project_root: String,
+    pub run_directory: String,
+    pub framework: String,
+    pub server_mode: String,
+    pub ini_mode: String,
+    pub ini_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpSite {
+    pub id: String,
+    pub runtime_id: RuntimeId,
+    pub executable_path: String,
+    pub version: String,
+    pub name: String,
+    pub docroot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PhpSiteProject>,
+    pub port: u16,
+    pub created_at: String,
+    pub updated_at: String,
+    pub binding_removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpSiteChange {
+    pub site: PhpSite,
+    pub server_id: Option<String>,
+    pub allow_duplicate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpUpgradeBinding {
+    pub artifact_id: Option<String>,
+    pub source_version: String,
+    pub target_version: String,
+    pub target_executable: String,
+    pub target_exists: bool,
+    pub config_source: Option<String>,
+    pub config_identity: String,
+    pub extensions: Vec<String>,
+    pub external_extensions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpProcess {
+    pub pid: u32,
+    pub executable: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManualPhpRemoval {
+    Unregister,
+    DeleteDirectory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpFileChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_removal: Option<ManualPhpRemoval>,
+    pub install_directory: String,
+    pub destination_directory: Option<String>,
+    pub ini_path: Option<String>,
+    pub backup_paths: Vec<String>,
+    pub journal_path: Option<String>,
+    pub source_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<Vec<PhpProcess>>,
+}
+
+impl PhpFileChange {
+    pub fn install(install_directory: String) -> Self {
+        Self {
+            manual_removal: None,
+            install_directory,
+            destination_directory: None,
+            ini_path: None,
+            backup_paths: Vec::new(),
+            journal_path: None,
+            source_identity: String::new(),
+            processes: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +400,10 @@ pub struct OperationRecord {
     pub idempotency_key: String,
     pub action: EnvironmentChangeAction,
     pub runtime_id: RuntimeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_runtime_id: Option<RuntimeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_cleanup: Option<PhpFileChange>,
     pub status: OperationStatus,
     pub created_at: String,
     pub updated_at: String,
@@ -287,6 +424,10 @@ pub struct SerializedCoreError {
 pub struct EnvironmentSnapshot {
     pub schema_version: String,
     pub runtimes: Vec<RuntimeRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_sites: Vec<PhpSite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scan_at: Option<String>,
     pub path_lease: PathLeaseState,
     pub operations: Vec<OperationRecord>,
     pub updated_at: String,
@@ -297,6 +438,8 @@ impl Default for EnvironmentSnapshot {
         Self {
             schema_version: SCHEMA_VERSION.to_owned(),
             runtimes: Vec::new(),
+            php_sites: Vec::new(),
+            last_scan_at: None,
             path_lease: PathLeaseState::default(),
             operations: Vec::new(),
             // A deterministic placeholder keeps the wire shape valid until a

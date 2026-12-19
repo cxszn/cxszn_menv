@@ -1,0 +1,134 @@
+{
+  "valid": { "runtimeId": "php:win:c:\\tools\\php.exe", "docroot": "C:\\Sites\\demo", "host": "127.0.0.1", "port": 8000 },
+  "variants": [
+    { "name": "localhost", "set": { "host": "localhost", "port": 65535 } },
+    { "name": "byId", "remove": ["runtimeId","docroot","host","port"], "set": { "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac" } },
+    { "name": "by saved site ID", "value": { "siteId": "00000000-0000-4000-8000-000000000004" } },
+    { "name": "diagnose stopped site", "value": { "siteId": "00000000-0000-4000-8000-000000000004", "expectedServerId": null } },
+    { "name": "diagnose running site", "value": { "siteId": "00000000-0000-4000-8000-000000000004", "expectedServerId": "8cf71807-980f-40a4-9924-555f684ae0ac" } },
+    { "name": "named site", "set": { "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "allowDuplicate": true } },
+    { "name": "site info", "remove": ["host"], "set": { "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac", "version": "8.5.11", "endpoint": "127.0.0.1:8000", "logPath": "C:\\Example\\logs\\php-server\\8cf71807-980f-40a4-9924-555f684ae0ac.log", "name": "Demo", "port": 8000, "pid": 1234, "executablePath": "C:\\tools\\php.exe" } },
+    { "name": "running saved site", "value": {
+      "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac", "siteId": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "version": "8.3.0", "docroot": "C:\\Sites\\demo", "endpoint": "127.0.0.1:8000", "logPath": "C:\\Example\\logs\\php-server\\demo.log", "name": "Demo", "port": 8000, "pid": 1234, "executablePath": "C:\\PHP83\\php.exe"
+    } },
+    { "name": "running PHP project", "value": {
+      "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac", "siteId": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "version": "8.3.0", "docroot": "C:\\Sites\\demo\\public", "endpoint": "127.0.0.1:8000", "logPath": "C:\\Example\\logs\\php-server\\demo.log", "name": "Demo", "port": 8000, "pid": 1234, "executablePath": "C:\\PHP83\\php.exe",
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "version", "iniPath": null }
+    } },
+    { "name": "running saved site diagnostic", "value": {
+      "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac", "siteId": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "version": "8.3.0", "docroot": "C:\\Sites\\demo", "endpoint": "127.0.0.1:8000", "logPath": "C:\\Example\\logs\\php-server\\demo.log", "name": "Demo", "port": 8000, "pid": 1234, "executablePath": "C:\\PHP83\\php.exe", "diagnostic": true
+    } },
+    { "name": "saved site list", "value": [
+      { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false },
+      { "id": "00000000-0000-4000-8000-000000000005", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Other", "docroot": "C:\\Sites\\other", "port": 8001, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": true, "problem": "PHP runtime was unregistered" },
+      { "id": "00000000-0000-4000-8000-000000000006", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Also", "docroot": "C:\\Sites\\also", "port": 8002, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false, "problem": null, "project": null }
+    ] },
+    { "name": "saved project list", "value": [
+      { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo\\web\\public", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": false,
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "web/public", "framework": "custom", "serverMode": "php", "iniMode": "custom", "iniPath": "C:\\Sites\\demo\\config\\dev.INI" }, "canDiagnose": true }
+    ] },
+    { "name": "empty site list", "value": [] },
+    { "name": "plan new saved site", "value": {
+      "draft": { "id": null, "runtimeId": "php-83", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 1024, "allowDuplicate": false },
+      "siteId": null, "idempotencyKey": "sample-11"
+    } },
+    { "name": "plan saved project", "value": {
+      "draft": { "id": null, "runtimeId": "php-83", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 1024, "allowDuplicate": false,
+        "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": ".", "framework": "php", "serverMode": "auto", "iniMode": "minimal", "iniPath": null } },
+      "siteId": null, "idempotencyKey": "sample-14"
+    } },
+    { "name": "plan saved site edit", "value": {
+      "draft": { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 65535, "allowDuplicate": true },
+      "siteId": "00000000-0000-4000-8000-000000000004", "idempotencyKey": "sample-12"
+    } },
+    { "name": "plan saved site removal", "value": { "draft": null, "siteId": "00000000-0000-4000-8000-000000000004", "idempotencyKey": "sample-13" } },
+    { "name": "choose site ini arguments", "value": {} },
+    { "name": "selected site ini", "value": "C:\\Sites\\demo\\config\\dev.ini" },
+    { "name": "suggested site ini outside public", "value": "C:\\Sites\\demo\\.cxszn_menv\\php.ini" },
+    { "name": "canceled site ini selection", "value": null },
+    { "name": "inspect project arguments", "value": {
+      "input": { "projectRoot": "C:\\Sites\\demo", "runDirectory": null, "runtimeId": null, "port": null, "excludeSiteId": null, "iniMode": "version", "iniPath": null, "serverMode": "auto" }
+    } },
+    { "name": "inspected Laravel project", "value": {
+      "projectRoot": "C:\\Sites\\demo", "framework": "laravel", "runDirectory": "public", "directories": [".", "public"], "docroot": "C:\\Sites\\demo\\public",
+      "entry": "index.php", "phpRequirement": "^8.2", "phpCompatible": null, "composerReady": true, "laravelRouter": "C:\\Sites\\demo\\vendor\\laravel\\framework\\src\\Illuminate\\Foundation\\resources\\server.php",
+      "warnings": [], "blockers": [], "versionIniPath": null, "versionIniExists": false, "portProblem": null, "iniProblem": null, "canCreateProjectIni": true
+    } },
+    { "name": "inspect with installation ini", "value": {
+      "projectRoot": "C:\\Sites\\demo", "framework": "php", "runDirectory": ".", "directories": ["."], "docroot": "C:\\Sites\\demo",
+      "entry": "index.php", "phpRequirement": null, "phpCompatible": null, "composerReady": null, "laravelRouter": null,
+      "warnings": [], "blockers": [], "versionIniPath": "C:\\MEnv\\env\\php\\8.3.38\\php.ini", "versionIniExists": true, "portProblem": null, "iniProblem": null
+    } },
+    { "name": "inspect with managed legacy ini fallback", "value": {
+      "projectRoot": "C:\\Sites\\demo", "framework": "php", "runDirectory": ".", "directories": ["."], "docroot": "C:\\Sites\\demo",
+      "entry": "index.php", "phpRequirement": null, "phpCompatible": null, "composerReady": null, "laravelRouter": null,
+      "warnings": [], "blockers": [], "versionIniPath": "C:\\MEnv\\php-ini\\C\\MEnv\\env\\php\\8.3.38\\php.exe\\php.ini", "versionIniExists": true, "portProblem": null, "iniProblem": null
+    } },
+    { "name": "diagnostic", "remove": ["runtimeId","docroot","host","port"], "set": { "server": "Nginx", "detected": true, "checkedPaths": ["C:\\nginx\\conf\\nginx.conf"], "configPaths": ["C:\\nginx\\conf\\nginx.conf"], "phpReferences": ["C:\\nginx\\conf\\nginx.conf:12 · FastCGI"], "readErrors": [], "warnings": [] } }
+  ],
+  "invalid": [
+    { "name": "public bind", "set": { "host": "0.0.0.0" } },
+    { "name": "privileged port", "set": { "port": 1023 } },
+    { "name": "oversized port", "set": { "port": 65536 } },
+    { "name": "missing runtime", "remove": "runtimeId" },
+    { "name": "empty site name", "set": { "name": "" } },
+    { "name": "blank site name", "set": { "name": "   " } },
+    { "name": "oversized site name", "set": { "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } },
+    { "name": "control character in site name", "set": { "name": "demo\n" } },
+    { "name": "non-boolean duplicate permission", "set": { "allowDuplicate": "true" } },
+    { "name": "arbitrary command", "set": { "executable": "C:\\other.exe" } },
+    { "name": "project supplied to legacy start", "set": { "project": null } },
+    { "name": "router supplied to legacy start", "set": { "router": "C:\\Sites\\demo\\router.php" } },
+    { "name": "diagnostic mode supplied to legacy start", "set": { "diagnostic": true } },
+    { "name": "diagnostic result without a saved site ID", "variant": "running saved site diagnostic", "remove": "siteId" },
+    { "name": "non-boolean diagnostic result", "variant": "running saved site diagnostic", "set": { "diagnostic": "true" } },
+    { "name": "invalid expected server ID", "variant": "diagnose running site", "set": { "expectedServerId": "other" } },
+    { "name": "configuration supplied to diagnosis", "variant": "diagnose stopped site", "set": { "iniPath": "C:\\php.ini" } },
+    { "name": "custom url", "variant": "byId", "set": { "url": "https://example.invalid" } },
+    { "name": "custom log file", "variant": "byId", "set": { "path": "..\\any.log" } },
+    { "name": "missing captured version", "variant": "site info", "remove": "version" },
+    { "name": "missing captured site name", "variant": "site info", "remove": "name" },
+    { "name": "missing captured site port", "variant": "site info", "remove": "port" },
+    { "name": "privileged captured site port", "variant": "site info", "set": { "port": 1023 } },
+    { "name": "zero captured pid", "variant": "site info", "set": { "pid": 0 } },
+    { "name": "missing captured pid", "variant": "site info", "remove": "pid" },
+    { "name": "missing captured executable path", "variant": "site info", "remove": "executablePath" },
+    { "name": "mixed ID argument", "variant": "by saved site ID", "set": { "serverId": "8cf71807-980f-40a4-9924-555f684ae0ac" } },
+    { "name": "logic supplied to saved site start", "variant": "by saved site ID", "set": { "docroot": "C:\\Sites\\other" } },
+    { "name": "invalid saved site ID on running site", "variant": "running saved site", "set": { "siteId": "not-a-uuid" } },
+    { "name": "incomplete project metadata", "variant": "running PHP project", "set": {
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "version" }
+    } },
+    { "name": "relative project root", "variant": "running PHP project", "set": {
+      "project": { "projectRoot": "Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "version", "iniPath": null }
+    } },
+    { "name": "traversal in run directory", "variant": "running PHP project", "set": {
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "web/../public", "framework": "laravel", "serverMode": "auto", "iniMode": "version", "iniPath": null }
+    } },
+    { "name": "ini path outside custom ini mode", "variant": "running PHP project", "set": {
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "minimal", "iniPath": "C:\\Sites\\demo\\php.ini" }
+    } },
+    { "name": "router in persisted project metadata", "variant": "running PHP project", "set": {
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "framework": "laravel", "serverMode": "auto", "iniMode": "version", "iniPath": null, "router": "C:\\Sites\\demo\\router.php" }
+    } },
+    { "name": "non-ini file picker result", "value": "C:\\Sites\\demo\\config\\php.txt" },
+    { "name": "router supplied to inspection", "variant": "inspect project arguments", "set": {
+      "input": { "projectRoot": "C:\\Sites\\demo", "runDirectory": null, "runtimeId": null, "port": null, "excludeSiteId": null, "iniMode": "version", "iniPath": null, "serverMode": "auto", "laravelRouter": "C:\\Sites\\demo\\router.php" }
+    } },
+    { "name": "inspection omits blocker diagnostics", "variant": "inspected Laravel project", "remove": "blockers" },
+    { "name": "non-boolean project ini permission", "variant": "inspected Laravel project", "set": { "canCreateProjectIni": "true" } },
+    { "name": "inspection contains a relative version ini path", "variant": "inspect with installation ini", "set": { "versionIniPath": "php.ini" } },
+    { "name": "removal without ID", "variant": "plan saved site removal", "set": { "siteId": null } },
+    { "name": "edit without site ID", "variant": "plan saved site edit", "set": { "siteId": null } },
+    { "name": "removal without idempotency key", "variant": "plan saved site removal", "remove": "idempotencyKey" },
+    { "name": "create with an existing ID", "variant": "plan new saved site", "set": { "siteId": "00000000-0000-4000-8000-000000000004" } },
+    { "name": "create with a privileged port", "variant": "plan new saved site", "set": {
+      "draft": { "id": null, "runtimeId": "php-83", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 1023, "allowDuplicate": false }
+    } },
+    { "name": "saved site list with a non-text problem", "value": [
+      { "id": "00000000-0000-4000-8000-000000000004", "runtimeId": "php-83", "executablePath": "C:\\PHP83\\php.exe", "version": "8.3.0", "name": "Demo", "docroot": "C:\\Sites\\demo", "port": 8000, "createdAt": "2026-10-13T00:00:00Z", "updatedAt": "2026-10-13T00:00:00Z", "bindingRemoved": true, "problem": false }
+    ] },
+    { "name": "no checked paths", "variant": "diagnostic", "remove": "checkedPaths" },
+    { "name": "no error details", "variant": "diagnostic", "remove": "readErrors" }
+  ]
+}

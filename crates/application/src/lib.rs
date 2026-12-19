@@ -14,7 +14,7 @@ use cxszn_menv_ports::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,8 +22,17 @@ use thiserror::Error;
 use uuid::Uuid;
 
 mod confirmation;
+mod php_commands;
+mod php_files;
+mod php_sites;
+mod php_upgrade;
+pub use cxszn_menv_domain::PhpFileChange;
+pub use php_commands::PhpCommandChange;
+pub use php_sites::PhpSiteDraft;
 mod ini_backup;
+mod ini_save;
 pub use ini_backup::{PhpIniBackupInfo, MAX_INI_BYTES};
+pub use ini_save::{IniSaveBinding, IniSaveOptions, PhpIniLegacy, PhpIniResult, PhpIniSaveInfo};
 
 const PLAN_TTL_SECONDS: u64 = 300;
 const DEFAULT_SHIM_DIRECTORY: &str = r"C:\Users\Current\AppData\Local\cxszn-menv\bin";
@@ -33,10 +42,18 @@ const DEFAULT_SHIM_DIRECTORY: &str = r"C:\Users\Current\AppData\Local\cxszn-menv
 pub enum ChangeAction {
     Register,
     Install,
+    Upgrade,
+    Rollback,
+    Migrate,
+    Uninstall,
     Enable,
     Disable,
     Switch,
     BackupIni,
+    SaveIni,
+    SetDefault,
+    SaveSite,
+    RemoveSite,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +86,16 @@ pub struct ChangePlan {
     pub snapshot_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_source: Option<BackupSourceBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ini_save: Option<IniSaveBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_commands: Option<PhpCommandChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_files: Option<PhpFileChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_upgrade: Option<cxszn_menv_domain::PhpUpgradeBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_site: Option<cxszn_menv_domain::PhpSiteChange>,
 }
 
 /// Host-issued confirmation material.  The opaque value is never logged or
@@ -117,6 +144,8 @@ pub enum ApplicationError {
     RuntimeNotFound,
     #[error("runtime family does not match the requested family")]
     RuntimeFamilyMismatch,
+    #[error("同一 PHP 和根目录已保存为网站“{label}”。请编辑已有网站或确认另用端口。")]
+    PhpSiteAlreadySaved { site_id: String, label: String },
     #[error("idempotency key was already used for another plan")]
     IdempotencyConflict,
     #[error("another MEnv operation is already running")]
@@ -131,6 +160,11 @@ pub enum ApplicationError {
     OperationNotFound,
     #[error("operation is not cancellable in its current state")]
     OperationNotCancellable,
+    #[error("操作已生效，部分暂存文件尚未清理。请解除占用后重试清理。{reason}")]
+    PhpCleanupRequired {
+        operation_id: String,
+        reason: String,
+    },
     #[error("invalid activation transition")]
     InvalidActivationTransition,
     #[error("serialization failed: {0}")]
@@ -258,10 +292,12 @@ where
             .iter_mut()
             .find(|operation| operation.operation_id == operation_id)
             .ok_or(ApplicationError::OperationNotFound)?;
-        if !matches!(
-            operation.status,
-            OperationStatus::Queued | OperationStatus::Running
-        ) {
+        if operation.php_cleanup.is_some()
+            || !matches!(
+                operation.status,
+                OperationStatus::Queued | OperationStatus::Running
+            )
+        {
             return Err(ApplicationError::OperationNotCancellable);
         }
         operation.status = OperationStatus::Cancelled;
@@ -325,6 +361,9 @@ where
         });
         snapshot.runtimes.extend(records);
         snapshot.updated_at = unix_epoch_iso(now_epoch_seconds());
+        if provider.family() == RuntimeFamily::Php {
+            snapshot.last_scan_at = Some(snapshot.updated_at.clone());
+        }
         self.store.save(&snapshot)?;
         Ok(snapshot)
     }
@@ -359,36 +398,40 @@ where
     /// external executable.
     pub fn register_verified_runtime(
         &self,
-        mut verified: RuntimeRecord,
+        verified: RuntimeRecord,
     ) -> Result<EnvironmentSnapshot, ApplicationError> {
-        let normalized = normalize_runtime_path(&verified.executable_path);
         let mut snapshot = self.store.load()?;
-        verified.ownership = Ownership::Manual;
-        verified.availability = Availability::Manual;
-
-        if let Some(existing) = snapshot.runtimes.iter().find(|runtime| {
-            runtime.family == verified.family
-                && normalize_runtime_path(&runtime.executable_path) == normalized
-        }) {
-            // Re-registering an already active path must not silently disable
-            // it; a new manual registration only changes ownership metadata.
-            verified.activation = existing.activation.clone();
-            verified.first_seen_at = existing.first_seen_at.clone();
-        } else {
-            verified.activation = Activation::Disabled;
-        }
-
-        if let Some(index) = snapshot.runtimes.iter().position(|runtime| {
-            runtime.family == verified.family
-                && normalize_runtime_path(&runtime.executable_path) == normalized
-        }) {
-            snapshot.runtimes[index] = verified;
-        } else {
-            snapshot.runtimes.push(verified);
-        }
+        Self::register_manual(&mut snapshot, verified)?;
         snapshot.updated_at = unix_epoch_iso(now_epoch_seconds());
         self.store.save(&snapshot)?;
         Ok(snapshot)
+    }
+
+    fn register_manual(
+        snapshot: &mut EnvironmentSnapshot,
+        mut verified: RuntimeRecord,
+    ) -> Result<(), ApplicationError> {
+        let normalized = normalize_runtime_path(&verified.executable_path);
+        verified.ownership = Ownership::Manual;
+        verified.availability = Availability::Manual;
+
+        if let Some(existing) = snapshot.runtimes.iter_mut().find(|runtime| {
+            runtime.family == verified.family
+                && normalize_runtime_path(&runtime.executable_path) == normalized
+        }) {
+            if existing.ownership == Ownership::Managed {
+                return Err(
+                    PortError::InvalidPath("该 PHP 已由 MEnv 托管，无需手动导入。".into()).into(),
+                );
+            }
+            verified.activation = existing.activation.clone();
+            verified.first_seen_at = existing.first_seen_at.clone();
+            *existing = verified;
+        } else {
+            verified.activation = Activation::Disabled;
+            snapshot.runtimes.push(verified);
+        }
+        Ok(())
     }
 
     /// Register a verified runtime and append a durable, idempotent operation
@@ -396,7 +439,7 @@ where
     /// plan. The external executable remains untouched and disabled.
     pub fn register_verified_runtime_with_operation(
         &self,
-        mut verified: RuntimeRecord,
+        verified: RuntimeRecord,
         plan_id: &str,
         idempotency_key: &str,
     ) -> Result<EnvironmentSnapshot, ApplicationError> {
@@ -408,7 +451,6 @@ where
                 "registration plan id is required".to_owned(),
             ));
         }
-        let normalized = normalize_runtime_path(&verified.executable_path);
         let mut snapshot = self.store.load()?;
         if let Some(existing) = snapshot
             .operations
@@ -420,35 +462,20 @@ where
             }
             return Ok(snapshot);
         }
-        verified.ownership = Ownership::Manual;
-        verified.availability = Availability::Manual;
-        if let Some(existing) = snapshot.runtimes.iter().find(|runtime| {
-            runtime.family == verified.family
-                && normalize_runtime_path(&runtime.executable_path) == normalized
-        }) {
-            verified.activation = existing.activation.clone();
-            verified.first_seen_at = existing.first_seen_at.clone();
-        } else {
-            verified.activation = Activation::Disabled;
-        }
-        if let Some(index) = snapshot.runtimes.iter().position(|runtime| {
-            runtime.family == verified.family
-                && normalize_runtime_path(&runtime.executable_path) == normalized
-        }) {
-            snapshot.runtimes[index] = verified.clone();
-        } else {
-            snapshot.runtimes.push(verified.clone());
-        }
+        let runtime_id = verified.id.clone();
+        Self::register_manual(&mut snapshot, verified)?;
         let now = unix_epoch_iso(now_epoch_seconds());
         snapshot
             .operations
             .push(cxszn_menv_domain::OperationRecord {
+                previous_runtime_id: None,
+                php_cleanup: None,
                 operation_id: Uuid::new_v4().to_string(),
                 plan_id: plan_id.to_owned(),
                 plan_hash: None,
                 idempotency_key: idempotency_key.to_owned(),
                 action: EnvironmentChangeAction::Register,
-                runtime_id: verified.id,
+                runtime_id,
                 status: OperationStatus::Succeeded,
                 created_at: now.clone(),
                 updated_at: now,
@@ -492,6 +519,8 @@ where
         snapshot
             .operations
             .push(cxszn_menv_domain::OperationRecord {
+                previous_runtime_id: None,
+                php_cleanup: None,
                 operation_id: Uuid::new_v4().to_string(),
                 plan_id: plan_id.to_owned(),
                 plan_hash: None,
@@ -516,7 +545,7 @@ where
             return Err(ApplicationError::MissingActor);
         }
         match request.action {
-            ChangeAction::Enable | ChangeAction::Disable => {
+            ChangeAction::Enable | ChangeAction::Disable | ChangeAction::SetDefault => {
                 if request.runtime_id.is_none() {
                     return Err(ApplicationError::MissingRuntimeId);
                 }
@@ -529,17 +558,28 @@ where
                     return Err(ApplicationError::MissingTargetRuntimeId);
                 }
             }
-            ChangeAction::BackupIni => {
+            ChangeAction::BackupIni | ChangeAction::SaveIni => {
                 if request.runtime_id.is_none() {
                     return Err(ApplicationError::MissingRuntimeId);
                 }
             }
-            ChangeAction::Register | ChangeAction::Install => {
-                return Err(ApplicationError::UnsupportedChangeAction)
-            }
+            ChangeAction::Register
+            | ChangeAction::Install
+            | ChangeAction::Upgrade
+            | ChangeAction::Rollback
+            | ChangeAction::Migrate
+            | ChangeAction::SaveSite
+            | ChangeAction::RemoveSite
+            | ChangeAction::Uninstall => return Err(ApplicationError::UnsupportedChangeAction),
         }
         let snapshot = self.store.load()?;
-        if matches!(request.action, ChangeAction::Enable | ChangeAction::Switch) {
+        if request.action != ChangeAction::Switch && request.target_runtime_id.is_some() {
+            return Err(ApplicationError::UnsupportedChangeAction);
+        }
+        if matches!(
+            request.action,
+            ChangeAction::Enable | ChangeAction::Switch | ChangeAction::SetDefault
+        ) {
             let target_id = request
                 .target_runtime_id
                 .as_ref()
@@ -552,15 +592,6 @@ where
                 )
                 .into());
             }
-        }
-        if matches!(
-            request.action,
-            ChangeAction::Enable | ChangeAction::Disable | ChangeAction::Switch
-        ) {
-            // The Windows adapter records this read as the expected PATH
-            // snapshot.  A later apply therefore rejects external edits
-            // instead of overwriting them.
-            self.path_store.read()?;
         }
         if let Some(runtime_id) = &request.runtime_id {
             let runtime = snapshot
@@ -582,10 +613,25 @@ where
                 return Err(ApplicationError::RuntimeFamilyMismatch);
             }
         }
+        let php_commands = if request.action.is_php_command() {
+            let change = PhpCommandChange::preview(&snapshot, &request, &self.path_store.read()?)?;
+            Some(change)
+        } else {
+            None
+        };
+        Self::build_plan(&snapshot, request, php_commands, None)
+    }
+
+    fn build_plan(
+        snapshot: &EnvironmentSnapshot,
+        request: ChangeRequest,
+        php_commands: Option<PhpCommandChange>,
+        php_files: Option<PhpFileChange>,
+    ) -> Result<ChangePlan, ApplicationError> {
         let created_at_epoch_seconds = now_epoch_seconds();
         let expires_at_epoch_seconds = created_at_epoch_seconds + PLAN_TTL_SECONDS;
         let plan_id = Uuid::new_v4().to_string();
-        let snapshot_hash = hash_snapshot(&snapshot)?;
+        let snapshot_hash = hash_snapshot(snapshot)?;
         let mut plan = ChangePlan {
             plan_id,
             plan_hash: String::new(),
@@ -595,6 +641,11 @@ where
             expires_at_epoch_seconds,
             snapshot_hash,
             backup_source: None,
+            ini_save: None,
+            php_commands,
+            php_files,
+            php_upgrade: None,
+            php_site: None,
         };
         plan.plan_hash = hash_plan(&plan)?;
         Ok(plan)
@@ -645,6 +696,10 @@ where
         if hash_snapshot(&snapshot)? != plan.snapshot_hash {
             return Err(ApplicationError::StateChanged);
         }
+        if plan.request.action.is_php_site() {
+            self.check_php_site(&snapshot, plan)?;
+            return Ok((snapshot, None));
+        }
         operation_action(&plan.request.action)?;
         let runtime_id = plan
             .request
@@ -662,7 +717,7 @@ where
         }
         if matches!(
             plan.request.action,
-            ChangeAction::Enable | ChangeAction::Switch
+            ChangeAction::Enable | ChangeAction::Switch | ChangeAction::SetDefault
         ) && self.is_app_owned_php_shim(runtime)
         {
             return Err(PortError::InvalidPath(
@@ -678,120 +733,29 @@ where
         plan: &ChangePlan,
         confirmation_token: Option<&ConfirmationToken>,
     ) -> Result<OperationReceipt, ApplicationError> {
-        let (mut snapshot, existing) = self.prepare_change(plan, confirmation_token)?;
-        if plan.request.action == ChangeAction::BackupIni {
+        let (snapshot, existing) = self.prepare_change(plan, confirmation_token)?;
+        if !plan.request.action.is_php_command() {
             return Err(ApplicationError::UnsupportedChangeAction);
         }
         if let Some(receipt) = existing {
             return Ok(receipt);
         }
-        let now = now_epoch_seconds();
-        let operation_action = operation_action(&plan.request.action)?;
-        let runtime_id = plan
-            .request
-            .target_runtime_id
-            .clone()
-            .or_else(|| plan.request.runtime_id.clone())
-            .ok_or(ApplicationError::MissingRuntimeId)?;
-        let runtime = snapshot
-            .runtimes
-            .iter()
-            .find(|runtime| runtime.id == runtime_id)
-            .ok_or(ApplicationError::RuntimeNotFound)?;
-        let before = snapshot.clone();
-        let lease = PathLease {
-            lease_id: "menv-user-path".to_owned(),
-            shim_directory: self.shim_directory.clone(),
-            target_executable: Some(PathBuf::from(&runtime.executable_path)),
-        };
-        let path_applied = match plan.request.action {
-            ChangeAction::Enable | ChangeAction::Switch => {
-                self.path_store.apply_lease(&lease)?;
-                true
-            }
-            ChangeAction::Disable => {
-                self.path_store.remove_lease(&lease)?;
-                true
-            }
-            ChangeAction::Register | ChangeAction::Install | ChangeAction::BackupIni => false,
-        };
-        let path_entries = if path_applied {
-            match self.path_store.read() {
-                Ok(entries) => Some(entries),
-                Err(error) => {
-                    self.rollback_path_lease(&plan.request.action, &lease);
-                    return Err(ApplicationError::Port(error));
-                }
-            }
-        } else {
-            None
-        };
-        let operation_id = Uuid::new_v4().to_string();
-        let now_iso = unix_epoch_iso(now);
-        if let Some(entries) = path_entries {
-            snapshot.path_lease.entries = entries;
-            snapshot.path_lease.hash = hash_path_entries(&snapshot.path_lease.entries);
-            snapshot.path_lease.enabled = matches!(
-                plan.request.action,
-                ChangeAction::Enable | ChangeAction::Switch
-            );
-            snapshot.path_lease.path = if snapshot.path_lease.enabled {
-                Some(lease.shim_directory.to_string_lossy().to_string())
-            } else {
-                None
-            };
-            snapshot.path_lease.runtime_id = if snapshot.path_lease.enabled {
-                Some(runtime_id.clone())
-            } else {
-                None
-            };
-            snapshot.path_lease.updated_at = Some(now_iso.clone());
-        }
-        if let Err(error) = update_snapshot_after_change(
-            &mut snapshot,
-            &plan.request,
-            operation_id.clone(),
-            operation_action,
-            plan.plan_id.clone(),
-            now_iso.clone(),
-            plan.plan_hash.clone(),
-        ) {
-            self.rollback_path_lease(&plan.request.action, &lease);
-            return Err(error);
-        }
-        if let Err(error) = self.store.save(&snapshot) {
-            if path_applied {
-                let _ = match plan.request.action {
-                    ChangeAction::Enable | ChangeAction::Switch => {
-                        self.path_store.remove_lease(&lease)
-                    }
-                    ChangeAction::Disable => self.path_store.apply_lease(&lease),
-                    ChangeAction::Register | ChangeAction::Install | ChangeAction::BackupIni => {
-                        Ok(())
-                    }
-                };
-            }
-            let _ = self.store.save(&before);
-            return Err(ApplicationError::Port(error));
-        }
-        Ok(OperationReceipt {
-            operation_id,
-            status: OperationStatus::Succeeded,
-        })
+        self.apply_php_commands(snapshot, plan)
     }
 
     fn is_app_owned_php_shim(&self, runtime: &RuntimeRecord) -> bool {
+        let path = normalize_runtime_path(&runtime.executable_path);
         runtime.family == RuntimeFamily::Php
-            && normalize_runtime_path(&runtime.executable_path)
-                == normalize_runtime_path(&self.shim_directory.join("php.exe").to_string_lossy())
-    }
-
-    fn rollback_path_lease(&self, action: &ChangeAction, lease: &PathLease) {
-        let _ = match action {
-            ChangeAction::Enable | ChangeAction::Switch => self.path_store.remove_lease(lease),
-            ChangeAction::Disable => self.path_store.apply_lease(lease),
-            ChangeAction::Register | ChangeAction::Install | ChangeAction::BackupIni => Ok(()),
-        };
+            && path.rsplit_once('\\').is_some_and(|(parent, name)| {
+                parent == normalize_runtime_path(&self.shim_directory.to_string_lossy())
+                    && (name == "php.exe"
+                        || name
+                            .strip_prefix("php")
+                            .and_then(|s| s.strip_suffix(".exe"))
+                            .is_some_and(|digits| {
+                                digits.len() == 2 && digits.bytes().all(|d| d.is_ascii_digit())
+                            }))
+            })
     }
 }
 
@@ -864,6 +828,14 @@ fn operation_action(action: &ChangeAction) -> Result<EnvironmentChangeAction, Ap
         ChangeAction::Disable => Ok(EnvironmentChangeAction::Disable),
         ChangeAction::Switch => Ok(EnvironmentChangeAction::Switch),
         ChangeAction::BackupIni => Ok(EnvironmentChangeAction::BackupIni),
+        ChangeAction::SaveIni => Ok(EnvironmentChangeAction::SaveIni),
+        ChangeAction::SaveSite => Ok(EnvironmentChangeAction::SaveSite),
+        ChangeAction::RemoveSite => Ok(EnvironmentChangeAction::RemoveSite),
+        ChangeAction::SetDefault => Ok(EnvironmentChangeAction::SetDefault),
+        ChangeAction::Upgrade => Ok(EnvironmentChangeAction::Upgrade),
+        ChangeAction::Rollback => Ok(EnvironmentChangeAction::Rollback),
+        ChangeAction::Migrate => Ok(EnvironmentChangeAction::Migrate),
+        ChangeAction::Uninstall => Ok(EnvironmentChangeAction::Uninstall),
         ChangeAction::Install => Err(ApplicationError::UnsupportedChangeAction),
     }
 }
@@ -884,31 +856,21 @@ fn update_snapshot_after_change(
         .ok_or(ApplicationError::MissingRuntimeId)?;
 
     for runtime in &mut snapshot.runtimes {
-        let desired = match request.action {
-            ChangeAction::Enable => {
-                if runtime.id == runtime_id {
-                    Some(Activation::Active)
-                } else {
-                    None
-                }
+        let desired = if request.action.is_php_command() && runtime.family == RuntimeFamily::Php {
+            if snapshot
+                .path_lease
+                .php_commands
+                .values()
+                .any(|id| id == &runtime.id)
+            {
+                Some(Activation::Active)
+            } else if runtime.activation == Activation::Active || runtime.id == runtime_id {
+                Some(Activation::Disabled)
+            } else {
+                None
             }
-            ChangeAction::Disable => {
-                if runtime.id == runtime_id {
-                    Some(Activation::Disabled)
-                } else {
-                    None
-                }
-            }
-            ChangeAction::Switch => {
-                if runtime.id == runtime_id {
-                    Some(Activation::Active)
-                } else if runtime.activation == Activation::Active {
-                    Some(Activation::Disabled)
-                } else {
-                    None
-                }
-            }
-            ChangeAction::Register | ChangeAction::Install | ChangeAction::BackupIni => None,
+        } else {
+            None
         };
         if let Some(desired) = desired {
             if runtime.activation != desired {
@@ -942,6 +904,8 @@ fn update_snapshot_after_change(
     snapshot
         .operations
         .push(cxszn_menv_domain::OperationRecord {
+            previous_runtime_id: None,
+            php_cleanup: None,
             operation_id,
             plan_id,
             plan_hash: Some(plan_hash),
@@ -987,6 +951,16 @@ pub fn hash_plan(plan: &ChangePlan) -> Result<String, ApplicationError> {
         snapshot_hash: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         backup_source: &'a Option<BackupSourceBinding>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ini_save: &'a Option<IniSaveBinding>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        php_commands: &'a Option<PhpCommandChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        php_files: &'a Option<PhpFileChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        php_upgrade: &'a Option<cxszn_menv_domain::PhpUpgradeBinding>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        php_site: &'a Option<cxszn_menv_domain::PhpSiteChange>,
     }
     let canonical = CanonicalPlan {
         plan_id: &plan.plan_id,
@@ -996,6 +970,11 @@ pub fn hash_plan(plan: &ChangePlan) -> Result<String, ApplicationError> {
         expires_at_epoch_seconds: plan.expires_at_epoch_seconds,
         snapshot_hash: &plan.snapshot_hash,
         backup_source: &plan.backup_source,
+        ini_save: &plan.ini_save,
+        php_commands: &plan.php_commands,
+        php_files: &plan.php_files,
+        php_upgrade: &plan.php_upgrade,
+        php_site: &plan.php_site,
     };
     let bytes = serde_json::to_vec(&canonical)
         .map_err(|error| ApplicationError::Serialization(error.to_string()))?;
@@ -1024,6 +1003,10 @@ pub fn validate_activation_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod file_changes;
+    mod local_ini;
+    mod php_sites;
+    mod upgrades;
     use cxszn_menv_domain::{
         Architecture, Health, PhpThreadSafety, RuntimeIniInfo, RuntimeIniSource, RuntimeRecord,
     };
@@ -1048,6 +1031,19 @@ mod tests {
     impl UserPathStore for TestPathStore {
         fn read(&self) -> Result<Vec<String>, PortError> {
             Ok(Vec::new())
+        }
+
+        fn sync_php_commands(
+            &self,
+            _: &Path,
+            _: &BTreeMap<String, PathBuf>,
+            after: &BTreeMap<String, PathBuf>,
+            _: Option<&str>,
+            commit: &mut dyn FnMut(Vec<String>) -> Result<(), PortError>,
+        ) -> Result<(), PortError> {
+            let commands = after.keys().cloned().collect::<Vec<_>>().join(",");
+            self.calls.lock().unwrap().push(commands);
+            commit(self.read()?)
         }
 
         fn apply_lease(&self, lease: &PathLease) -> Result<(), PortError> {
@@ -1102,6 +1098,8 @@ mod tests {
             .expect("snapshot lock")
             .operations
             .push(cxszn_menv_domain::OperationRecord {
+                previous_runtime_id: None,
+                php_cleanup: None,
                 operation_id: "op-queued".to_owned(),
                 plan_id: "plan-queued".to_owned(),
                 plan_hash: None,
@@ -1143,6 +1141,8 @@ mod tests {
             .expect("snapshot lock")
             .operations
             .push(cxszn_menv_domain::OperationRecord {
+                previous_runtime_id: None,
+                php_cleanup: None,
                 operation_id: "op-done".to_owned(),
                 plan_id: "plan-done".to_owned(),
                 plan_hash: None,
@@ -1308,7 +1308,7 @@ mod tests {
         assert_eq!(runtime.health, Health::Healthy);
         assert!(persisted.path_lease.enabled);
         assert_eq!(persisted.path_lease.runtime_id, Some(runtime_id));
-        assert_eq!(path_calls.calls(), vec!["apply:menv-user-path".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
     }
 
     struct FixturePhpProvider {
@@ -1342,6 +1342,10 @@ mod tests {
         );
         let mut initial = test_snapshot();
         initial.runtimes.push(shim_record.clone());
+        let mut alias = shim_record.clone();
+        alias.id = RuntimeId::new("php-own-version-shim").unwrap();
+        alias.executable_path = format!(r"{shim_directory}\PHP83.exe");
+        initial.runtimes.push(alias.clone());
         let state = Arc::new(Mutex::new(initial));
         let path_store = TestPathStore {
             calls: Arc::new(Mutex::new(Vec::new())),
@@ -1370,7 +1374,12 @@ mod tests {
         orchestrator
             .scan_with_provider(
                 &FixturePhpProvider {
-                    records: vec![external_record, shim_record, near_shim_record.clone()],
+                    records: vec![
+                        external_record,
+                        shim_record,
+                        alias,
+                        near_shim_record.clone(),
+                    ],
                 },
                 ScanRequest::default(),
             )
@@ -1974,6 +1983,102 @@ mod tests {
     }
 
     #[test]
+    fn file_changes_cannot_be_planned_as_generic_runtime_commands() {
+        let service = Orchestrator::new(TestEnvironmentStore {
+            snapshot: Arc::new(Mutex::new(test_snapshot())),
+        });
+        for action in [
+            ChangeAction::Migrate,
+            ChangeAction::Uninstall,
+            ChangeAction::Upgrade,
+            ChangeAction::Rollback,
+        ] {
+            let result = service.plan_change(ChangeRequest {
+                action,
+                family: RuntimeFamily::Php,
+                runtime_id: Some(RuntimeId::new("php-8.3-x64").unwrap()),
+                target_runtime_id: None,
+                actor: "desktop-ui".into(),
+                idempotency_key: "file-effect".into(),
+            });
+            assert_eq!(result, Err(ApplicationError::UnsupportedChangeAction));
+        }
+    }
+
+    #[test]
+    fn php_commands_replace_only_the_same_minor_and_keep_the_default_explicit() {
+        let mut initial = test_snapshot();
+        for version in ["8.5.11", "8.3.5"] {
+            let mut runtime = initial.runtimes[0].clone();
+            runtime.id = RuntimeId::new(version).unwrap();
+            runtime.version = Some(version.to_owned());
+            runtime.executable_path = format!(r"C:\php-{version}\php.exe");
+            initial.runtimes.push(runtime);
+        }
+        let orchestrator = Orchestrator::with_path_store(
+            TestEnvironmentStore {
+                snapshot: Arc::new(Mutex::new(initial)),
+            },
+            TestPathStore {
+                calls: Arc::default(),
+            },
+        );
+        let change = |action, id: &str| {
+            let plan = orchestrator.plan_change(ChangeRequest {
+                action,
+                family: RuntimeFamily::Php,
+                runtime_id: Some(RuntimeId::new(id).unwrap()),
+                target_runtime_id: None,
+                actor: "user".into(),
+                idempotency_key: Uuid::new_v4().to_string(),
+            })?;
+            let token = orchestrator.issue_confirmation_token(&plan)?;
+            orchestrator.apply_change(&plan, Some(&token))?;
+            orchestrator.get_environment_state()
+        };
+        change(ChangeAction::Enable, "php-8.3-x64").unwrap();
+        assert_eq!(
+            change(ChangeAction::SetDefault, "8.5.11"),
+            Err(ApplicationError::InvalidActivationTransition)
+        );
+        let both = change(ChangeAction::Enable, "8.5.11").unwrap();
+        let overridden = change(ChangeAction::SetDefault, "8.5.11").unwrap();
+        assert_eq!(
+            overridden.path_lease.php_commands["php"],
+            both.runtimes[1].id
+        );
+        assert_eq!(
+            overridden.path_lease.php_commands["php83"],
+            both.runtimes[0].id
+        );
+        change(ChangeAction::SetDefault, "php-8.3-x64").unwrap();
+        assert_eq!(both.path_lease.php_commands["php83"], both.runtimes[0].id);
+        assert_eq!(both.path_lease.php_commands["php85"], both.runtimes[1].id);
+        assert_eq!(
+            both.path_lease.runtime_id,
+            Some(both.runtimes[0].id.clone())
+        );
+        let swapped = change(ChangeAction::Enable, "8.3.5").unwrap();
+        assert_eq!(swapped.runtimes[0].activation, Activation::Disabled);
+        assert_eq!(swapped.runtimes[1].activation, Activation::Active);
+        assert_eq!(
+            swapped.path_lease.runtime_id,
+            Some(swapped.runtimes[2].id.clone())
+        );
+        let no_default = change(ChangeAction::Disable, "8.3.5").unwrap();
+        assert!(no_default.path_lease.enabled);
+        assert_eq!(no_default.path_lease.runtime_id, None);
+        assert!(!no_default.path_lease.php_commands.contains_key("php"));
+        let selected = change(ChangeAction::SetDefault, "8.5.11").unwrap();
+        assert_eq!(
+            selected.path_lease.php_commands["php"],
+            selected.runtimes[1].id
+        );
+        let empty = change(ChangeAction::Disable, "8.5.11").unwrap();
+        assert!(!empty.path_lease.enabled);
+    }
+
+    #[test]
     fn apply_mutates_snapshot_and_path_lease_and_is_idempotent() {
         let state = Arc::new(Mutex::new(test_snapshot()));
         let store = TestEnvironmentStore {
@@ -2014,13 +2119,13 @@ mod tests {
                 .map(RuntimeId::as_str),
             Some("php-8.3-x64")
         );
-        assert_eq!(path_calls.calls(), vec!["apply:menv-user-path".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
 
         let replay = orchestrator
             .apply_change(&plan, Some(&token))
             .expect("idempotent replay succeeds");
         assert_eq!(replay, receipt);
-        assert_eq!(path_calls.calls(), vec!["apply:menv-user-path".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
     }
 
     #[test]
@@ -2220,7 +2325,7 @@ mod tests {
             Err(ApplicationError::IdempotencyConflict)
         );
         assert_eq!(orchestrator.get_environment_state().expect("after"), before);
-        assert_eq!(path_calls.calls(), vec!["apply:menv-user-path".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
     }
 
     #[test]

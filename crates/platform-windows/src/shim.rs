@@ -1,16 +1,14 @@
 //! App-owned runtime shims.
 //!
-//! A same-volume shim uses a hard link. When a manually installed runtime is
-//! on another volume, the fixed user-local `bin` directory receives a copy of
-//! the trusted MEnv executable as a native launcher. The launcher reads the
-//! app-owned target record and forwards argv to PHP; we never copy PHP itself,
-//! which would break DLL discovery.
+//! Each PHP command uses its own launcher and target record in the shared
+//! user bin. Launching the original PHP preserves its DLL search directory.
 
 use crate::path::validate_local_windows_path;
 use cxszn_menv_ports::PortError;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,7 +56,14 @@ impl ShimManager {
                 "shim runtime id must be non-empty and at most 256 bytes".to_owned(),
             ));
         }
-        let executable = validate_local_windows_path(&target.executable_path)?;
+        Self::validate_executable(&target.executable_path)
+    }
+
+    fn validate_executable(path: &Path) -> Result<String, PortError> {
+        #[cfg(windows)]
+        let executable = crate::php_ini::local_path(path)?;
+        #[cfg(not(windows))]
+        let executable = validate_local_windows_path(path)?;
         if !executable
             .rsplit_once('\\')
             .map(|(_, name)| name.eq_ignore_ascii_case(PHP_SHIM_NAME))
@@ -71,192 +76,349 @@ impl ShimManager {
         Ok(executable)
     }
 
-    /// Validate the target and create an app-owned shim. This method never
-    /// removes an existing destination unless its target record proves that
-    /// MEnv created it.
+    fn current_default(&self) -> Result<BTreeMap<String, PathBuf>, PortError> {
+        let recorded = read_target_record(&self.bin_directory.join(TARGET_RECORD_NAME))?;
+        Ok(recorded
+            .into_iter()
+            .map(|p| ("php".into(), p.into()))
+            .collect())
+    }
+
     pub fn activate_php(&self, target: ShimTarget) -> Result<ShimActivation, PortError> {
-        let executable = Self::validate_target(&target)?;
-        let target_path = PathBuf::from(&executable);
-        let shim_path = self.bin_directory.join(PHP_SHIM_NAME);
-        let record_path = self.bin_directory.join(TARGET_RECORD_NAME);
-
-        if is_same_local_path(&target_path, &shim_path) {
-            return Err(PortError::InvalidPath(
-                "the app-owned PHP shim cannot be its own runtime target".to_owned(),
-            ));
-        }
-        ensure_regular_local_file(&target_path)?;
-        let host = std::env::current_exe().map_err(|error| {
-            PortError::Platform(format!("resolve MEnv host executable: {error}"))
-        })?;
-        if executable_content_matches(&target_path, &host)? {
-            return Err(PortError::InvalidPath(
-                "a PHP runtime cannot alias the MEnv host executable".to_owned(),
-            ));
-        }
-        fs::create_dir_all(&self.bin_directory)
-            .map_err(|error| PortError::Platform(format!("create app shim directory: {error}")))?;
-
-        // Read and validate the existing lease before creating any new files.
-        // A valid record proves that both the old shim and record are owned by
-        // MEnv, so they may be replaced.  We do not remove either file yet:
-        // activation must leave the last-known-good target usable if staging
-        // or publication fails.
-        let previous_record = read_target_record(&record_path)?;
-        let previous_shim_exists = shim_path.exists();
-        if previous_shim_exists && executable_content_matches(&target_path, &shim_path)? {
-            if let Some(previous_target) = &previous_record {
-                // Same-volume PHP is itself hard-linked to the shim. A copied
-                // launcher, however, differs from the recorded real PHP.
-                if is_same_local_path(Path::new(previous_target), &shim_path)
-                    || !executable_content_matches(&shim_path, Path::new(previous_target))?
-                {
-                    return Err(PortError::InvalidPath(
-                        "a PHP runtime cannot alias the app-owned launcher".to_owned(),
-                    ));
-                }
-            }
-        }
-        if previous_record.is_none() && previous_shim_exists {
-            // A shim without its app-owned record cannot be attributed safely
-            // and must never be overwritten.
-            return Err(PortError::Platform(
-                "existing php shim is not owned by this MEnv instance".to_owned(),
-            ));
-        }
-
-        let operation = next_operation_suffix();
-        let temp_shim = self
-            .bin_directory
-            .join(format!(".{PHP_SHIM_NAME}.{operation}.tmp"));
-        let temp_record = self
-            .bin_directory
-            .join(format!(".{TARGET_RECORD_NAME}.{operation}.tmp"));
-        let backup_shim = self
-            .bin_directory
-            .join(format!(".{PHP_SHIM_NAME}.{operation}.bak"));
-        let backup_record = self
-            .bin_directory
-            .join(format!(".{TARGET_RECORD_NAME}.{operation}.bak"));
-
-        for path in [&temp_shim, &temp_record, &backup_shim, &backup_record] {
-            if path.exists() {
-                return Err(PortError::Platform(format!(
-                    "MEnv shim operation path already exists: {}",
-                    path.display()
-                )));
-            }
-        }
-
-        // Stage both files while the previous activation is still intact.
-        // This is deliberately done before moving any old file so failures in
-        // hard-link creation, launcher lookup, or target-record writing are
-        // harmless to the active PHP version.
-        let stage_result = (|| {
-            if same_local_volume(&target_path, &self.bin_directory) {
-                match fs::hard_link(&target_path, &temp_shim) {
-                    Ok(()) => {}
-                    // A drive-letter comparison cannot identify every Windows
-                    // volume boundary (for example mounted volumes). Preserve
-                    // the hard-link fast path, but fall back to the native
-                    // launcher when Windows reports ERROR_NOT_SAME_DEVICE.
-                    Err(error) if is_not_same_device(&error) => {
-                        create_launcher_shim(&temp_shim)?;
-                    }
-                    Err(error) => {
-                        return Err(PortError::Platform(format!(
-                            "create PHP shim hard link: {error}"
-                        )));
-                    }
-                }
-            } else {
-                create_launcher_shim(&temp_shim)?;
-            }
-            write_target_record_file(&temp_record, &executable)
-        })();
-        if let Err(error) = stage_result {
-            let _ = fs::remove_file(&temp_shim);
-            let _ = fs::remove_file(&temp_record);
-            return Err(error);
-        }
-
-        // Windows' std::fs::rename does not replace an existing file. Move
-        // the owned pair to private backups, publish both staged files, and
-        // restore the backups on any error.  This keeps a failed version
-        // switch from disabling the previously active PHP version.
-        let mut old_shim_backed_up = false;
-        let mut old_record_backed_up = false;
-        let mut new_shim_published = false;
-        let mut new_record_published = false;
-        let publish_result = (|| {
-            if previous_shim_exists {
-                fs::rename(&shim_path, &backup_shim).map_err(|error| {
-                    PortError::Platform(format!("backup existing PHP shim: {error}"))
-                })?;
-                old_shim_backed_up = true;
-            }
-            if previous_record.is_some() {
-                fs::rename(&record_path, &backup_record).map_err(|error| {
-                    PortError::Platform(format!("backup existing PHP shim record: {error}"))
-                })?;
-                old_record_backed_up = true;
-            }
-            fs::rename(&temp_shim, &shim_path).map_err(|error| {
-                PortError::Platform(format!("publish PHP shim atomically: {error}"))
-            })?;
-            new_shim_published = true;
-            fs::rename(&temp_record, &record_path).map_err(|error| {
-                PortError::Platform(format!("publish PHP shim record atomically: {error}"))
-            })?;
-            new_record_published = true;
-            Ok::<(), PortError>(())
-        })();
-
-        if let Err(error) = publish_result {
-            let rollback_error = rollback_shim_activation(
-                &shim_path,
-                &record_path,
-                &temp_shim,
-                &temp_record,
-                &backup_shim,
-                &backup_record,
-                old_shim_backed_up,
-                old_record_backed_up,
-                new_shim_published,
-                new_record_published,
-            );
-            return Err(match rollback_error {
-                Some(rollback_error) => PortError::Platform(format!(
-                    "{error}; failed to restore previous PHP shim: {rollback_error}"
-                )),
-                None => error,
-            });
-        }
-
-        // Backups contain only the previous app-owned shim and record.  A
-        // running PHP process may keep one open on Windows, so cleanup is
-        // best-effort after the new activation is already safely published.
-        let _ = fs::remove_file(&backup_shim);
-        let _ = fs::remove_file(&backup_record);
-        Ok(ShimActivation { shim_path, target })
+        self.update_default(Some(&target), None, || Ok(()))?;
+        Ok(ShimActivation {
+            shim_path: self.bin_directory.join(PHP_SHIM_NAME),
+            target,
+        })
     }
 
     pub fn deactivate_php(&self, expected_target: Option<&Path>) -> Result<(), PortError> {
-        let shim_path = self.bin_directory.join(PHP_SHIM_NAME);
-        let record_path = self.bin_directory.join(TARGET_RECORD_NAME);
-        let recorded = read_target_record(&record_path)?;
+        self.update_default(None, expected_target, || Ok(()))
+    }
+
+    pub(crate) fn update_default(
+        &self,
+        target: Option<&ShimTarget>,
+        expected_target: Option<&Path>,
+        commit_path: impl FnOnce() -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        let before = self.current_default()?;
+        let mut after = BTreeMap::new();
+        if let Some(target) = target {
+            Self::validate_target(target)?;
+            after.insert("php".into(), target.executable_path.clone());
+        }
         if let Some(expected) = expected_target {
             let expected = validate_local_windows_path(expected)?;
-            if recorded.as_deref() != Some(expected.as_str()) {
+            if before
+                .get("php")
+                .is_none_or(|old| !is_same_local_path(old, Path::new(&expected)))
+            {
                 return Err(PortError::Platform(
                     "PHP shim target does not match the requested deactivation".to_owned(),
                 ));
             }
         }
-        if recorded.is_some() {
-            remove_owned_shim(&shim_path, &record_path)?;
+        self.sync_commands(&before, &after, None, None, commit_path)
+    }
+
+    pub(crate) fn sync_php_commands(
+        &self,
+        before: &BTreeMap<String, PathBuf>,
+        after: &BTreeMap<String, PathBuf>,
+        migration_plan: Option<&str>,
+        commit_path: impl FnOnce() -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        let launcher = (!after.is_empty())
+            .then(trusted_launcher_executable)
+            .transpose()?;
+        self.sync_commands(
+            before,
+            after,
+            launcher.as_deref(),
+            migration_plan,
+            commit_path,
+        )
+    }
+
+    fn sync_commands(
+        &self,
+        before: &BTreeMap<String, PathBuf>,
+        after: &BTreeMap<String, PathBuf>,
+        launcher: Option<&Path>,
+        _migration_plan: Option<&str>,
+        commit_path: impl FnOnce() -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        let names = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+        if names.iter().any(|name| !is_php_command(name)) {
+            return Err(PortError::InvalidPath("invalid PHP shim command".into()));
+        }
+        #[cfg(windows)]
+        crate::php_ini::ensure_no_reparse(&self.bin_directory, true)?;
+        let host = std::env::current_exe().map_err(|error| {
+            PortError::Platform(format!("resolve MEnv host executable: {error}"))
+        })?;
+        let mut changes = Vec::new();
+        for name in &names {
+            let shim = self.bin_directory.join(format!("{name}.exe"));
+            let record = shim.with_extension("target");
+            let recorded = read_target_record(&record)?;
+            let exists = shim
+                .try_exists()
+                .map_err(|error| PortError::Platform(format!("check PHP shim: {error}")))?;
+            if exists {
+                ensure_regular_local_file(&shim)?;
+            }
+            // A legacy snapshot can describe an alias that was never published.
+            // An existing file still needs a matching ownership record.
+            if let Some(previous) = &recorded {
+                if before
+                    .get(*name)
+                    .is_none_or(|old| !is_same_local_path(old, Path::new(previous)))
+                {
+                    return Err(PortError::Platform(format!(
+                        "PHP shim {name} target changed outside MEnv"
+                    )));
+                }
+            } else if exists {
+                return Err(PortError::Platform(format!(
+                    "existing {name} shim is not owned by MEnv"
+                )));
+            }
+            let desired = after.get(*name);
+            if desired.is_none() && recorded.is_none() {
+                continue;
+            }
+            let mut keep_launcher = false;
+            if let Some(path) = desired {
+                Self::validate_executable(path)?;
+                let default = self.bin_directory.join(PHP_SHIM_NAME);
+                if is_same_local_path(path, &default) {
+                    return Err(PortError::InvalidPath(
+                        "a PHP runtime cannot alias the MEnv launcher".into(),
+                    ));
+                }
+                if let Some(launcher) = launcher {
+                    keep_launcher = exists && executable_content_matches(&shim, launcher)?;
+                }
+                let unchanged = keep_launcher && before.get(*name) == desired;
+                // A temporarily unavailable, unrelated PHP must not block disabling another one.
+                if unchanged && !path.exists() {
+                    continue;
+                }
+                for image in std::iter::once(host.as_path()).chain(launcher.filter(|p| *p != host))
+                {
+                    if executable_content_matches(path, image)? {
+                        return Err(PortError::InvalidPath(
+                            "a PHP runtime cannot alias the MEnv launcher".into(),
+                        ));
+                    }
+                }
+                for command in &names {
+                    let owned = self.bin_directory.join(format!("{command}.exe"));
+                    if owned.exists() && executable_content_matches(path, &owned)? {
+                        // Only legacy same-volume PHP hard links can legitimately
+                        // match the executable recorded for the old command.
+                        let old = read_target_record(&owned.with_extension("target"))?.ok_or_else(
+                            || PortError::InvalidPath("unowned PHP shim alias".into()),
+                        )?;
+                        let old = Path::new(&old);
+                        // A migration has already renamed the verified legacy tree before publishing commands.
+                        #[cfg(windows)]
+                        let retired = _migration_plan.and_then(|plan| {
+                            let directory = old.parent()?;
+                            Some(
+                                crate::php_files::sibling(directory, plan, "retired")
+                                    .join("php.exe"),
+                            )
+                        });
+                        #[cfg(windows)]
+                        let old = if !old.exists() {
+                            retired.as_deref().unwrap_or(old)
+                        } else {
+                            old
+                        };
+                        if command.as_str() != "php"
+                            || is_same_local_path(old, &owned)
+                            || !executable_content_matches(&owned, old)?
+                        {
+                            return Err(PortError::InvalidPath(
+                                "a PHP runtime cannot alias the app-owned launcher".into(),
+                            ));
+                        }
+                    }
+                }
+                if unchanged {
+                    continue;
+                }
+            }
+            changes.push((
+                if keep_launcher {
+                    None
+                } else {
+                    Some(ShimFile::new(shim, exists)?)
+                },
+                ShimFile::new(record, recorded.is_some())?,
+                desired,
+            ));
+        }
+
+        if !changes.is_empty() {
+            fs::create_dir_all(&self.bin_directory).map_err(|error| {
+                PortError::Platform(format!("create app shim directory: {error}"))
+            })?;
+        }
+        let result = (|| {
+            for (shim, record, target) in &mut changes {
+                if let Some(target) = target {
+                    if let Some(shim) = shim {
+                        stage_shim(target, shim, launcher)?;
+                    }
+                    let executable = validate_local_windows_path(target)?;
+                    record
+                        .create_temp()?
+                        .write_all(target_record(&executable).as_bytes())
+                        .map_err(|error| {
+                            PortError::Platform(format!("write PHP shim target record: {error}"))
+                        })?;
+                }
+            }
+            for (shim, record, target) in &mut changes {
+                if let Some(shim) = shim {
+                    shim.publish(target.is_some())?;
+                }
+                record.publish(target.is_some())?;
+            }
+            commit_path()
+        })();
+        let mut failures = Vec::new();
+        for (shim, record, _) in changes.iter().rev() {
+            for file in std::iter::once(record).chain(shim) {
+                if result.is_err() {
+                    file.rollback(&mut failures);
+                } else if file.backed_up {
+                    // A running launcher may still keep the old image open.
+                    let _ = fs::remove_file(&file.backup);
+                }
+            }
+        }
+        if failures.is_empty() {
+            result
+        } else {
+            Err(PortError::Platform(format!(
+                "{}; PHP shim rollback failed: {}",
+                result.unwrap_err(),
+                failures.join("; ")
+            )))
+        }
+    }
+}
+
+fn is_php_command(name: &str) -> bool {
+    name == "php"
+        || name
+            .strip_prefix("php")
+            .is_some_and(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn stage_shim(
+    target: &Path,
+    shim: &mut ShimFile,
+    launcher: Option<&Path>,
+) -> Result<(), PortError> {
+    // Keep the legacy single-shim API compatible. Command maps always supply
+    // the console launcher, including on the same volume as PHP.
+    if launcher.is_none() && same_local_volume(target, &shim.temp) {
+        match fs::hard_link(target, &shim.temp) {
+            Ok(()) => {
+                shim.staged = true;
+                return Ok(());
+            }
+            Err(error) if is_not_same_device(&error) => {}
+            Err(error) => {
+                return Err(PortError::Platform(format!(
+                    "create PHP shim hard link: {error}"
+                )))
+            }
+        }
+    }
+    let source = match launcher {
+        Some(path) => path.to_path_buf(),
+        None => trusted_launcher_executable()?,
+    };
+    // Copy bytes only, inheriting the bin ACL and writable attributes for rollback.
+    let mut source = fs::File::open(source)
+        .map_err(|error| PortError::Platform(format!("open PHP launcher: {error}")))?;
+    std::io::copy(&mut source, &mut shim.create_temp()?)
+        .map_err(|error| PortError::Platform(format!("create PHP launcher shim: {error}")))?;
+    Ok(())
+}
+
+struct ShimFile {
+    path: PathBuf,
+    temp: PathBuf,
+    backup: PathBuf,
+    existed: bool,
+    staged: bool,
+    backed_up: bool,
+    published: bool,
+}
+
+impl ShimFile {
+    fn new(path: PathBuf, existed: bool) -> Result<Self, PortError> {
+        let suffix = next_operation_suffix();
+        let temp = path.with_extension(format!("{suffix}.tmp"));
+        let backup = path.with_extension(format!("{suffix}.bak"));
+        if temp.exists() || backup.exists() {
+            return Err(PortError::Platform(
+                "PHP shim staging path is occupied".into(),
+            ));
+        }
+        Ok(Self {
+            path,
+            temp,
+            backup,
+            existed,
+            staged: false,
+            backed_up: false,
+            published: false,
+        })
+    }
+
+    fn create_temp(&mut self) -> Result<fs::File, PortError> {
+        let file = fs::File::create_new(&self.temp)
+            .map_err(|error| PortError::Platform(format!("stage PHP shim file: {error}")))?;
+        self.staged = true;
+        Ok(file)
+    }
+
+    fn publish(&mut self, install: bool) -> Result<(), PortError> {
+        if self.existed {
+            fs::rename(&self.path, &self.backup)
+                .map_err(|error| PortError::Platform(format!("backup PHP shim file: {error}")))?;
+            self.backed_up = true;
+        }
+        if install {
+            fs::rename(&self.temp, &self.path)
+                .map_err(|error| PortError::Platform(format!("publish PHP shim file: {error}")))?;
+            self.published = true;
         }
         Ok(())
+    }
+
+    fn rollback(&self, failures: &mut Vec<String>) {
+        if self.published {
+            if let Err(error) = fs::remove_file(&self.path) {
+                failures.push(format!("remove new PHP shim file: {error}"));
+            }
+        } else if self.staged {
+            let _ = fs::remove_file(&self.temp);
+        }
+        if self.backed_up {
+            if let Err(error) = fs::rename(&self.backup, &self.path) {
+                failures.push(format!("restore PHP shim file: {error}"));
+            }
+        }
     }
 }
 
@@ -331,14 +493,6 @@ fn executable_content_matches(first: &Path, second: &Path) -> Result<bool, PortE
     Ok(hash(first)? == hash(second)?)
 }
 
-fn create_launcher_shim(destination: &Path) -> Result<(), PortError> {
-    let launcher = trusted_launcher_executable()?;
-    fs::copy(&launcher, destination).map_err(|error| {
-        PortError::Platform(format!("create cross-volume PHP launcher shim: {error}"))
-    })?;
-    Ok(())
-}
-
 fn next_operation_suffix() -> String {
     static NEXT_OPERATION: AtomicU64 = AtomicU64::new(0);
     format!(
@@ -346,53 +500,6 @@ fn next_operation_suffix() -> String {
         std::process::id(),
         NEXT_OPERATION.fetch_add(1, Ordering::Relaxed)
     )
-}
-
-/// Remove any newly published files and restore the previous app-owned pair.
-/// The returned string is only populated when a cleanup/restore operation also
-/// fails; callers can then surface both the original publication error and the
-/// fact that rollback needs attention.
-#[allow(clippy::too_many_arguments)]
-fn rollback_shim_activation(
-    shim_path: &Path,
-    record_path: &Path,
-    temp_shim: &Path,
-    temp_record: &Path,
-    backup_shim: &Path,
-    backup_record: &Path,
-    old_shim_backed_up: bool,
-    old_record_backed_up: bool,
-    new_shim_published: bool,
-    new_record_published: bool,
-) -> Option<String> {
-    let mut failures = Vec::new();
-    if new_record_published {
-        if let Err(error) = fs::remove_file(record_path) {
-            failures.push(format!("remove new PHP shim record: {error}"));
-        }
-    }
-    if new_shim_published {
-        if let Err(error) = fs::remove_file(shim_path) {
-            failures.push(format!("remove new PHP shim: {error}"));
-        }
-    }
-    let _ = fs::remove_file(temp_record);
-    let _ = fs::remove_file(temp_shim);
-    if old_record_backed_up {
-        if let Err(error) = fs::rename(backup_record, record_path) {
-            failures.push(format!("restore previous PHP shim record: {error}"));
-        }
-    }
-    if old_shim_backed_up {
-        if let Err(error) = fs::rename(backup_shim, shim_path) {
-            failures.push(format!("restore previous PHP shim: {error}"));
-        }
-    }
-    if failures.is_empty() {
-        None
-    } else {
-        Some(failures.join("; "))
-    }
 }
 
 fn same_local_volume(left: &Path, right: &Path) -> bool {
@@ -408,76 +515,101 @@ fn same_local_volume(left: &Path, right: &Path) -> bool {
     matches!((drive(left), drive(right)), (Some(a), Some(b)) if a == b)
 }
 
-/// Resolve the installed MEnv executable that can safely act as a native
-/// launcher. Refuse arbitrary test/host executables so a PATH lease cannot
-/// accidentally publish an unrelated process as `php.exe`.
-fn trusted_launcher_executable() -> Result<PathBuf, PortError> {
-    let executable = std::env::current_exe().map_err(|error| {
-        PortError::Platform(format!("resolve MEnv launcher executable: {error}"))
-    })?;
-    let is_menv = executable
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("cxszn-menv.exe"));
-    if !is_menv {
+/// Resolve only the installed console host. Never search PATH for a launcher.
+fn launcher_for_host(host: &Path) -> Result<PathBuf, PortError> {
+    let name = host.file_name().unwrap_or_default();
+    let launcher = if name.eq_ignore_ascii_case("cxszn-menv.exe") {
+        host.to_path_buf()
+    } else if name.eq_ignore_ascii_case("MEnv.exe") {
+        #[cfg(windows)]
+        let host = crate::catalog::checked_client_executable(host)?;
+        let bin = host.with_file_name("bin");
+        match fs::symlink_metadata(&bin) {
+            Ok(_) => bin.join("cxszn-menv.exe"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                host.with_file_name("cxszn-menv.exe")
+            }
+            Err(error) => {
+                return Err(PortError::Platform(format!(
+                    "check MEnv launcher directory: {error}"
+                )))
+            }
+        }
+    } else {
         return Err(PortError::Platform(
-            "cross-volume PHP activation requires the cxszn-menv.exe launcher".to_owned(),
+            "PHP activation requires the MEnv console launcher".into(),
         ));
+    };
+    #[cfg(windows)]
+    return crate::catalog::checked_client_executable(&launcher);
+    #[cfg(not(windows))]
+    {
+        ensure_regular_local_file(&launcher)?;
+        Ok(launcher)
     }
-    let metadata = fs::symlink_metadata(&executable)
-        .map_err(|error| PortError::Platform(format!("read MEnv launcher metadata: {error}")))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(PortError::Platform(
-            "MEnv launcher must be a regular non-symlink file".to_owned(),
-        ));
-    }
-    Ok(executable)
 }
 
-/// When the installed executable is invoked through the app-owned `php.exe`
-/// copy, forward the original argv to the selected PHP executable. Returning
-/// `None` means this is the normal desktop process; `Some(exit_code)` means
-/// the caller must exit without starting Tauri.
+fn trusted_launcher_executable() -> Result<PathBuf, PortError> {
+    let host = std::env::current_exe().map_err(|error| {
+        PortError::Platform(format!("resolve MEnv launcher executable: {error}"))
+    })?;
+    launcher_for_host(&host)
+}
+
+#[cfg(windows)]
+fn php_launch_command(current: &Path) -> Result<std::process::Command, PortError> {
+    let bin = current
+        .parent()
+        .ok_or_else(|| PortError::InvalidPath("missing PHP shim directory".into()))?;
+    let record = current.with_extension("target");
+    let target = read_target_record(&record)?
+        .map(PathBuf::from)
+        .ok_or_else(|| PortError::Platform("PHP shim target record is missing".into()))?;
+    // All runtime targets must be named php.exe. A version command may never
+    // redirect through the default command, even across launcher upgrades.
+    if is_same_local_path(&target, &bin.join(PHP_SHIM_NAME))
+        || executable_content_matches(&target, current)?
+    {
+        return Err(PortError::InvalidPath(
+            "PHP target cannot point back to a launcher".into(),
+        ));
+    }
+    let data_root = bin
+        .parent()
+        .ok_or_else(|| PortError::InvalidPath("missing MEnv data directory".into()))?;
+    let mut ini = crate::php_ini::version_ini_path(&target)?;
+    if !ini.is_file() {
+        let legacy = crate::php_ini::php_ini_path(data_root, &target)?;
+        if legacy.is_file()
+            && crate::SqliteEnvironmentStore::new(data_root.join("state-rust.sqlite3"), None)
+                .recorded_managed_php(&target)?
+        {
+            ini = legacy;
+        }
+    }
+    let mut command = std::process::Command::new(&target);
+    if ini.is_file() {
+        // PHP gives explicit -n and -c precedence over PHPRC.
+        command.env("PHPRC", ini);
+    }
+    Ok(command)
+}
+
+/// Dispatch php.exe and phpXX.exe before running the native CLI or GUI.
 #[cfg(windows)]
 pub fn run_php_shim_if_invoked() -> Option<i32> {
     let current = std::env::current_exe().ok()?;
-    if !current
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(PHP_SHIM_NAME))
-    {
+    let stem = current.file_stem()?.to_str()?.to_ascii_lowercase();
+    if !is_php_command(&stem) || !current.extension()?.eq_ignore_ascii_case("exe") {
         return None;
     }
-
-    let record = current.parent()?.join(TARGET_RECORD_NAME);
-    let target = match read_target_record(&record) {
-        Ok(Some(value)) => PathBuf::from(value),
-        Ok(None) => {
-            eprintln!("MEnv PHP shim target record is missing.");
-            return Some(1);
-        }
+    let mut command = match php_launch_command(&current) {
+        Ok(command) => command,
         Err(error) => {
-            eprintln!("MEnv PHP shim target record is invalid: {error}");
+            eprintln!("MEnv PHP shim target is invalid: {error}");
             return Some(1);
         }
     };
-    // This entrypoint runs only inside the MEnv launcher, not inside PHP.
-    // Identical contents here also catch hard-link and copied aliases.
-    let matches_launcher = match executable_content_matches(&target, &current) {
-        Ok(matches) => matches,
-        Err(error) => {
-            eprintln!("MEnv PHP shim target could not be validated: {error}");
-            return Some(1);
-        }
-    };
-    if is_same_local_path(&target, &current) || matches_launcher {
-        eprintln!("MEnv PHP shim target cannot point back to the launcher.");
-        return Some(1);
-    }
-    if let Err(error) = ensure_regular_local_file(&target) {
-        eprintln!("MEnv PHP shim target is unavailable: {error}");
-        return Some(1);
-    }
-
-    let mut command = std::process::Command::new(&target);
     command.args(std::env::args_os().skip(1));
     match command.status() {
         Ok(status) => Some(status.code().unwrap_or(1)),
@@ -505,6 +637,8 @@ fn ensure_regular_local_file(path: &Path) -> Result<(), PortError> {
 }
 
 fn read_target_record(path: &Path) -> Result<Option<String>, PortError> {
+    #[cfg(windows)]
+    crate::php_ini::ensure_no_reparse(path, true)?;
     match fs::read_to_string(path) {
         Ok(value) => {
             let mut lines = value.lines();
@@ -519,7 +653,7 @@ fn read_target_record(path: &Path) -> Result<Option<String>, PortError> {
                     "PHP shim target record is empty".to_owned(),
                 ));
             }
-            let validated = validate_local_windows_path(Path::new(target))?;
+            let validated = ShimManager::validate_executable(Path::new(target))?;
             Ok(Some(validated))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -529,27 +663,458 @@ fn read_target_record(path: &Path) -> Result<Option<String>, PortError> {
     }
 }
 
-fn write_target_record_file(path: &Path, target: &str) -> Result<(), PortError> {
-    fs::write(path, format!("{TARGET_RECORD_VERSION}\n{target}\n"))
-        .map_err(|error| PortError::Platform(format!("write PHP shim target record: {error}")))
-}
-
-fn remove_owned_shim(shim_path: &Path, record_path: &Path) -> Result<(), PortError> {
-    if shim_path.exists() {
-        fs::remove_file(shim_path)
-            .map_err(|error| PortError::Platform(format!("remove owned PHP shim: {error}")))?;
-    }
-    if record_path.exists() {
-        fs::remove_file(record_path).map_err(|error| {
-            PortError::Platform(format!("remove owned PHP shim record: {error}"))
-        })?;
-    }
-    Ok(())
+fn target_record(target: &str) -> String {
+    format!("{TARGET_RECORD_VERSION}\n{target}\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    fn write_target_record_file(path: &Path, target: &str) -> std::io::Result<()> {
+        fs::write(path, target_record(target))
+    }
+
+    #[test]
+    fn launcher_and_record_names_are_limited_to_php_commands() {
+        for (command, valid) in [
+            ("php", true),
+            ("php56", true),
+            ("php83", true),
+            ("php85", true),
+            ("php8", false),
+            ("php830", false),
+            ("php.exe", false),
+            ("php-cgi", false),
+            ("../php", false),
+        ] {
+            assert_eq!(is_php_command(command), valid, "{command}");
+        }
+        assert!(launcher_for_host(Path::new("other.exe")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launcher_prefers_installed_bin_and_keeps_flat_development_layout() {
+        let root = std::env::temp_dir().join(format!("menv-layout-{}", next_operation_suffix()));
+        fs::create_dir(&root).unwrap();
+        let host = root.join("MEnv.exe");
+        let flat = root.join("cxszn-menv.exe");
+        let bin = root.join("bin");
+        let installed = bin.join("cxszn-menv.exe");
+        fs::write(&host, b"desktop fixture").unwrap();
+        fs::write(&flat, b"flat console fixture").unwrap();
+        let development = launcher_for_host(&host);
+        fs::create_dir(&bin).unwrap();
+        let missing = launcher_for_host(&host);
+        fs::write(&installed, b"installed console fixture").unwrap();
+        let bundled = launcher_for_host(&host);
+        let cli = launcher_for_host(&installed);
+
+        let redirected = root.join("redirected");
+        fs::rename(&bin, &redirected).unwrap();
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let junction = std::process::Command::new(powershell)
+            .args([
+                "-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:MENV_TEST_LINK -Target $env:MENV_TEST_TARGET -ErrorAction Stop",
+            ])
+            .env("MENV_TEST_LINK", &bin)
+            .env("MENV_TEST_TARGET", &redirected)
+            .output()
+            .unwrap();
+        assert!(
+            junction.status.success(),
+            "{}",
+            String::from_utf8_lossy(&junction.stderr)
+        );
+        let reparse = launcher_for_host(&host);
+        fs::remove_dir(&bin).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(development.unwrap(), flat);
+        assert!(missing.is_err());
+        assert_eq!(bundled.unwrap(), installed);
+        assert_eq!(cli.unwrap(), installed);
+        assert!(matches!(reparse, Err(PortError::InvalidPath(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn version_launcher_resolves_its_own_record_and_only_its_targets_config() {
+        use cxszn_menv_domain::{
+            Architecture, EnvironmentSnapshot, RuntimeFamily, RuntimeId, RuntimeRecord,
+            RuntimeSource,
+        };
+        use cxszn_menv_ports::EnvironmentStore;
+        let root = std::env::temp_dir().join(format!("menv-launcher-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("php83.exe");
+        fs::write(&shim, b"launcher").unwrap();
+        let target = root.join("php.exe");
+        fs::write(&target, b"real php").unwrap();
+        let record = shim.with_extension("target");
+        write_target_record_file(&record, target.to_str().unwrap()).unwrap();
+        let command = php_launch_command(&shim).unwrap();
+        assert_eq!(command.get_program(), target.as_os_str());
+        assert_eq!(command.get_envs().count(), 0);
+        let legacy = crate::php_ini::php_ini_path(&root, &target).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"memory_limit=128M").unwrap();
+        let db = root.join("state-rust.sqlite3");
+        assert!(php_launch_command(&shim)
+            .unwrap()
+            .get_envs()
+            .next()
+            .is_none());
+        assert!(!db.exists());
+        let store = crate::SqliteEnvironmentStore::new(&db, None);
+        let save = |source| {
+            store
+                .save(&EnvironmentSnapshot {
+                    runtimes: vec![RuntimeRecord::discovered(
+                        RuntimeId::windows_php(target.to_str().unwrap()).unwrap(),
+                        RuntimeFamily::Php,
+                        "8.3.35",
+                        Architecture::X64,
+                        target.to_string_lossy().into_owned(),
+                        source,
+                    )],
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        save(RuntimeSource::Manual);
+        assert!(php_launch_command(&shim)
+            .unwrap()
+            .get_envs()
+            .next()
+            .is_none());
+        save(RuntimeSource::ManagedCatalog);
+        assert_eq!(
+            php_launch_command(&shim)
+                .unwrap()
+                .get_envs()
+                .next()
+                .unwrap()
+                .1,
+            Some(legacy.as_os_str())
+        );
+        let ini = target.with_file_name("php.ini");
+        fs::write(&ini, b"memory_limit=256M").unwrap();
+        assert_eq!(
+            php_launch_command(&shim)
+                .unwrap()
+                .get_envs()
+                .next()
+                .unwrap()
+                .1,
+            Some(ini.as_os_str())
+        );
+        save(RuntimeSource::Manual);
+        let command = php_launch_command(&shim).unwrap();
+        assert_eq!(
+            command.get_envs().next().unwrap(),
+            ("PHPRC".as_ref(), Some(ini.as_os_str()))
+        );
+        for invalid in [
+            bin.join("php.exe"),
+            bin.join("php83.exe"),
+            root.join("other.exe"),
+        ] {
+            fs::write(&invalid, b"other").unwrap();
+            write_target_record_file(&record, invalid.to_str().unwrap()).unwrap();
+            assert!(php_launch_command(&shim).is_err(), "{invalid:?}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migrating_legacy_hardlink_uses_the_retired_original_for_comparison() {
+        let root = std::env::temp_dir().join(format!("menv-old-link-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        let old = root.join("x86_64");
+        let next = root.join("client").join("php.exe");
+        let launcher = root.join("cxszn-menv.exe");
+        for dir in [&bin, &old, next.parent().unwrap()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&launcher, b"console").unwrap();
+        let php = old.join("php.exe");
+        fs::write(&php, b"legacy php").unwrap();
+        fs::copy(&php, &next).unwrap();
+        fs::hard_link(&php, bin.join("php.exe")).unwrap();
+        write_target_record_file(&bin.join("php.target"), php.to_str().unwrap()).unwrap();
+        let before = BTreeMap::from([("php".into(), php)]);
+        let after = BTreeMap::from([("php".into(), next.clone()), ("php83".into(), next)]);
+        let plan = "dc21610b-b4bc-453a-b15d-801362954397";
+        fs::rename(&old, root.join(format!(".x86_64.{plan}.retired"))).unwrap();
+        let manager = ShimManager::new(&bin).unwrap();
+        manager
+            .sync_commands(&before, &after, Some(&launcher), Some(plan), || Ok(()))
+            .unwrap();
+        assert_eq!(fs::read(bin.join("php.exe")).unwrap(), b"console");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn syncs_default_and_version_commands_and_restores_all_on_path_failure() {
+        let root = std::env::temp_dir().join(format!("menv-commands-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        let manager = ShimManager::new(&bin).unwrap();
+        let launcher = root.join("cxszn-menv.exe");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(&launcher, b"current console launcher").unwrap();
+        let php = |version: &str| {
+            let dir = root.join(version);
+            fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("php.exe");
+            fs::write(&exe, version).unwrap();
+            exe
+        };
+        let first = php("8.3.1");
+        let second = php("8.3.2");
+        let third = php("8.5.1");
+        let legacy = BTreeMap::from([
+            ("php".into(), first.clone()),
+            ("php83".into(), first.clone()),
+        ]);
+        fs::hard_link(&first, bin.join("php.exe")).unwrap();
+        write_target_record_file(&bin.join("php.target"), first.to_str().unwrap()).unwrap();
+        fs::write(bin.join("unrelated.exe"), b"other").unwrap();
+        let mut enabled = legacy.clone();
+        enabled.insert("php85".into(), third.clone());
+        let store = crate::WindowsUserPathStore::new(&bin).unwrap();
+        let raw = format!("C:\\Tools;;D:\\Other;{}", bin.display());
+        let original = crate::path::UserPathSnapshot {
+            entries: crate::path::split_path(&raw),
+            hash: crate::path_hash(&raw),
+            raw,
+            value_type: crate::path::PathValueType::ExpandSz,
+        };
+        let registry = std::cell::RefCell::new(original.clone());
+        let mut saved = 0;
+        let failure = manager.sync_commands(&legacy, &enabled, Some(&launcher), None, || {
+            store.update_path_with(
+                true,
+                || Ok(registry.borrow().clone()),
+                |next| {
+                    *registry.borrow_mut() = next.clone();
+                    Ok(())
+                },
+                || Ok(()),
+                |entries| {
+                    saved += 1;
+                    assert_eq!(entries[0], bin.to_string_lossy());
+                    assert!(bin.join("php85.exe").is_file());
+                    Err(PortError::Platform("SQLite save failed".into()))
+                },
+            )
+        });
+        assert!(failure.is_err());
+        assert_eq!(saved, 1);
+        assert_eq!(*registry.borrow(), original);
+        assert_eq!(fs::read(bin.join("php.exe")).unwrap(), b"8.3.1");
+        assert_eq!(
+            read_target_record(&bin.join("php.target"))
+                .unwrap()
+                .as_deref(),
+            first.to_str()
+        );
+        assert_eq!(fs::read(bin.join("unrelated.exe")).unwrap(), b"other");
+        assert_eq!(fs::read_dir(&bin).unwrap().count(), 3);
+        manager
+            .sync_commands(&legacy, &enabled, Some(&launcher), None, || Ok(()))
+            .unwrap();
+        let check = |commands: &BTreeMap<String, PathBuf>| {
+            for key in ["php", "php83", "php85"] {
+                let shim = bin.join(format!("{key}.exe"));
+                let record = bin.join(format!("{key}.target"));
+                if let Some(target) = commands.get(key) {
+                    assert_eq!(fs::read(&shim).unwrap(), b"current console launcher");
+                    assert_eq!(
+                        read_target_record(&record).unwrap().as_deref(),
+                        target.to_str()
+                    );
+                } else {
+                    assert!(!shim.exists() && !record.exists());
+                }
+            }
+            assert_eq!(fs::read(bin.join("unrelated.exe")).unwrap(), b"other");
+            assert_eq!(fs::read(&first).unwrap(), b"8.3.1");
+        };
+        check(&enabled);
+        use std::os::windows::fs::OpenOptionsExt;
+        // A running launcher can deny delete sharing. Retarget its record only.
+        let busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(bin.join("php.exe"))
+            .unwrap();
+        let changed = BTreeMap::from([
+            ("php".into(), third.clone()),
+            ("php83".into(), second.clone()),
+        ]);
+        // Deny replacing the second record after the first record has changed.
+        let locked_record = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(bin.join("php83.target"))
+            .unwrap();
+        assert!(manager
+            .sync_commands(&enabled, &changed, Some(&launcher), None, || panic!(
+                "premature PATH commit"
+            ))
+            .is_err());
+        check(&enabled);
+        drop(locked_record);
+        let result = manager.sync_commands(&enabled, &changed, Some(&launcher), None, || {
+            check(&changed);
+            Err(PortError::Platform("PATH conflict".into()))
+        });
+        assert!(result.is_err());
+        check(&enabled);
+        manager
+            .sync_commands(&enabled, &changed, Some(&launcher), None, || Ok(()))
+            .unwrap();
+        check(&changed);
+        drop(busy);
+        let only_minor = BTreeMap::from([("php83".into(), second)]);
+        manager
+            .sync_commands(&changed, &only_minor, Some(&launcher), None, || Ok(()))
+            .unwrap();
+        check(&only_minor);
+        manager
+            .sync_commands(&only_minor, &BTreeMap::new(), None, None, || Ok(()))
+            .unwrap();
+        check(&BTreeMap::new());
+        assert_eq!(fs::read_dir(&bin).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn staging_preserves_existing_files_and_does_not_copy_readonly_attributes() {
+        let root = std::env::temp_dir().join(format!("menv-stage-{}", next_operation_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let launcher = root.join("cxszn-menv.exe");
+        let mut staged = ShimFile::new(root.join("staged.exe"), false).unwrap();
+        let temp = staged.temp.clone();
+        fs::write(&launcher, b"launcher").unwrap();
+        let original = fs::metadata(&launcher).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&launcher, readonly).unwrap();
+        stage_shim(&root.join("php.exe"), &mut staged, Some(&launcher)).unwrap();
+        let copy_is_readonly = fs::metadata(&temp).unwrap().permissions().readonly();
+        fs::set_permissions(&launcher, original.clone()).unwrap();
+        fs::set_permissions(&temp, original).unwrap();
+        fs::write(&temp, b"third party").unwrap();
+        staged.staged = false;
+        let collision = stage_shim(&root.join("php.exe"), &mut staged, Some(&launcher));
+        staged.rollback(&mut Vec::new());
+        let remaining = fs::read(&temp).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            !copy_is_readonly,
+            "rollback must be able to remove its own file"
+        );
+        assert!(collision.is_err());
+        assert_eq!(remaining, b"third party");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_single_shim_restores_the_previous_php_when_path_write_fails() {
+        let root = std::env::temp_dir().join(format!("menv-legacy-{}", next_operation_suffix()));
+        let manager = ShimManager::new(root.join("bin")).unwrap();
+        let target = |name: &str| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let executable_path = dir.join("php.exe");
+            fs::write(&executable_path, name).unwrap();
+            ShimTarget {
+                runtime_id: name.into(),
+                executable_path,
+            }
+        };
+        let original = target("8.3");
+        manager.activate_php(original.clone()).unwrap();
+        let fail = || Err(PortError::Platform("PATH write failed".into()));
+        assert!(manager
+            .update_default(Some(&target("8.5")), None, fail)
+            .is_err());
+        assert!(manager
+            .update_default(None, Some(&original.executable_path), fail)
+            .is_err());
+        assert_eq!(fs::read(root.join("bin/php.exe")).unwrap(), b"8.3");
+        assert_eq!(
+            manager.current_default().unwrap()["php"],
+            original.executable_path
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_foreign_files_and_cross_command_launcher_aliases_before_path_write() {
+        let root = std::env::temp_dir().join(format!("menv-foreign-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let manager = ShimManager::new(&bin).unwrap();
+        let target = root.join("php.exe");
+        let launcher = root.join("cxszn-menv.exe");
+        fs::write(&target, b"real php").unwrap();
+        fs::write(&launcher, b"new launcher").unwrap();
+        let foreign = bin.join("php83.exe");
+        fs::write(&foreign, b"foreign").unwrap();
+        let desired = BTreeMap::from([
+            ("php".into(), target.clone()),
+            ("php83".into(), target.clone()),
+        ]);
+        assert!(manager
+            .sync_commands(
+                &BTreeMap::new(),
+                &desired,
+                Some(&launcher),
+                None,
+                || panic!("unexpected PATH write")
+            )
+            .is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+        assert!(!bin.join("php.exe").exists());
+        write_target_record_file(&bin.join("php83.target"), target.to_str().unwrap()).unwrap();
+        let existing = BTreeMap::from([("php83".into(), target)]);
+        let alias = root.join("external").join("php.exe");
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        fs::hard_link(&foreign, &alias).unwrap();
+        for invalid in [alias, bin.join("php83.exe"), bin.join("php.exe")] {
+            let mut after = existing.clone();
+            after.insert("php".into(), invalid);
+            assert!(manager
+                .sync_commands(&existing, &after, Some(&launcher), None, || panic!(
+                    "unexpected PATH write"
+                ))
+                .is_err());
+            assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+            assert!(!bin.join("php.exe").exists());
+        }
+        let duplicate = root.join("external").join("php.exe");
+        fs::remove_file(&duplicate).unwrap();
+        fs::copy(&launcher, &duplicate).unwrap();
+        fs::copy(&launcher, &foreign).unwrap();
+        write_target_record_file(&bin.join("php83.target"), duplicate.to_str().unwrap()).unwrap();
+        let unchanged = BTreeMap::from([("php83".into(), duplicate)]);
+        assert!(manager
+            .sync_commands(&unchanged, &unchanged, Some(&launcher), None, || Ok(()))
+            .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn accepts_only_php_executables_as_targets() {
@@ -619,42 +1184,30 @@ mod tests {
         fs::create_dir_all(&root).expect("create rollback fixture");
         let shim = root.join(PHP_SHIM_NAME);
         let record = root.join(TARGET_RECORD_NAME);
-        let temp_shim = root.join(".php.exe.next.tmp");
-        let temp_record = root.join(".php.target.next.tmp");
-        let backup_shim = root.join(".php.exe.next.bak");
-        let backup_record = root.join(".php.target.next.bak");
-
-        // Simulate the exact failure window where the old shim was backed up
-        // but moving the old record failed: the old record is still at its
-        // published path, while the new staged files must be discarded.
-        fs::write(&shim, b"old shim").expect("write old shim backup");
-        fs::rename(&shim, &backup_shim).expect("move old shim to backup");
-        fs::write(&record, b"old record").expect("keep old record published");
-        fs::write(&temp_shim, b"new shim").expect("write staged shim");
-        fs::write(&temp_record, b"new record").expect("write staged record");
-
-        let rollback_error = rollback_shim_activation(
-            &shim,
-            &record,
-            &temp_shim,
-            &temp_record,
-            &backup_shim,
-            &backup_record,
-            true,
-            false,
-            false,
-            false,
-        );
-        assert!(
-            rollback_error.is_none(),
-            "rollback failed: {rollback_error:?}"
-        );
-        assert_eq!(fs::read(&shim).expect("restored shim"), b"old shim");
-        assert_eq!(fs::read(&record).expect("preserved record"), b"old record");
-        assert!(!temp_shim.exists());
-        assert!(!temp_record.exists());
-        assert!(!backup_shim.exists());
-        assert!(!backup_record.exists());
+        let mut shim_file = ShimFile::new(shim.clone(), true).unwrap();
+        let mut record_file = ShimFile::new(record.clone(), true).unwrap();
+        fs::write(&shim, b"old shim").unwrap();
+        fs::write(&record, b"old record").unwrap();
+        shim_file
+            .create_temp()
+            .unwrap()
+            .write_all(b"new shim")
+            .unwrap();
+        record_file
+            .create_temp()
+            .unwrap()
+            .write_all(b"new record")
+            .unwrap();
+        // Failure between backing up the shim and moving the old record.
+        fs::rename(&shim, &shim_file.backup).unwrap();
+        shim_file.backed_up = true;
+        let mut failures = Vec::new();
+        record_file.rollback(&mut failures);
+        shim_file.rollback(&mut failures);
+        assert!(failures.is_empty(), "rollback failed: {failures:?}");
+        assert_eq!(fs::read(&shim).unwrap(), b"old shim");
+        assert_eq!(fs::read(&record).unwrap(), b"old record");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
         fs::remove_dir_all(root).expect("remove rollback fixture");
     }
 

@@ -36,8 +36,9 @@
     ],
     "publisher": "cxszn",
     "resources": {
-      "../../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
-      "../../../docs/windows-preview.zh-CN.md": "README.zh-CN.md"
+      "../../../THIRD-PARTY-NOTICES.md": "docs/THIRD-PARTY-NOTICES.md",
+      "../../../docs/README.zh-CN.md": "docs/README.zh-CN.md",
+      "../../../docs/windows-preview.zh-CN.md": "docs/windows-preview.zh-CN.md"
     },
     "shortDescription": "Windows-first multi-runtime development environment manager",
     "longDescription": "MEnv manages PHP development runtimes and user-scoped environment activation on Windows.",
@@ -49,8 +50,9 @@
         "silent": true
       },
       "nsis": {
+        "installerHooks": "installer-hooks.nsh",
         "installMode": "currentUser",
-        "languages": ["English"],
+        "languages": ["SimpChinese", "English"],
         "startMenuFolder": "cxszn_menv",
         "displayLanguageSelector": false
       }
