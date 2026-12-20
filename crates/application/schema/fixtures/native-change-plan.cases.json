@@ -9,11 +9,15 @@
     "request": { "action": "set-default", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-1", "actor": "desktop-ui" },
     "phpCommands": {
       "command": "php83", "replacedRuntimeId": null, "previousDefaultId": "php-85", "defaultId": "php-83",
-      "bindings": { "php": "php-83", "php83": "php-83", "php85": "php-85" },
+      "bindings": { "composer": "php-83", "composer83": "php-83", "composer85": "php-85", "php": "php-83", "php83": "php-83", "php85": "php-85" },
       "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     }
   },
   "variants": [
+    { "name": "enable a PHP version below the Composer minimum", "set": {
+      "request": { "action": "enable", "family": "php", "runtimeId": "php-56", "targetRuntimeId": null, "idempotencyKey": "sample-1", "actor": "desktop-ui" },
+      "phpCommands": { "command": "php56", "previousDefaultId": null, "defaultId": "php-56", "replacedRuntimeId": null, "bindings": { "php": "php-56", "php56": "php-56" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+    } },
     { "name": "read old configuration plan", "remove": ["phpCommands"], "set": {
       "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-2", "actor": "desktop-ui" },
       "iniSave": { "targetPath": "C:\\MEnv\\php-ini\\C\\PHP83\\php.exe\\php.ini", "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
@@ -56,7 +60,7 @@
     } },
     { "name": "disable default, retain an alias", "set": {
       "request": { "action": "disable", "family": "php", "runtimeId": "php-85", "targetRuntimeId": null, "idempotencyKey": "sample-3", "actor": "desktop-ui" },
-      "phpCommands": { "command": "php85", "previousDefaultId": "php-85", "defaultId": null, "replacedRuntimeId": null, "bindings": { "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+      "phpCommands": { "command": "php85", "previousDefaultId": "php-85", "defaultId": null, "replacedRuntimeId": null, "bindings": { "composer83": "php-83", "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
     } },
     { "name": "install with planned directory", "remove": ["phpCommands"], "set": {
       "request": { "action": "install", "family": "php", "runtimeId": null, "targetRuntimeId": null, "idempotencyKey": "sample-4", "actor": "desktop-ui" },
@@ -64,7 +68,7 @@
     } },
     { "name": "migrate enabled PHP", "set": {
       "request": { "action": "migrate", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-5", "actor": "desktop-ui" },
-      "phpCommands": { "command": "php83", "previousDefaultId": "php-83", "defaultId": "php-83", "replacedRuntimeId": null, "bindings": { "php": "php-83", "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+      "phpCommands": { "command": "php83", "previousDefaultId": "php-83", "defaultId": "php-83", "replacedRuntimeId": null, "bindings": { "composer": "php-83", "composer83": "php-83", "php": "php-83", "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
       "phpFiles": { "installDirectory": "C:\\MEnv\\data\\versions\\php\\8.3.0\\x86_64", "destinationDirectory": "C:\\MEnv\\client\\env\\php\\8.3.0", "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source" }
     } },
     { "name": "uninstall disabled PHP", "remove": ["phpCommands"], "set": {
@@ -77,7 +81,7 @@
     } },
     { "name": "unregister manual PHP", "set": {
       "request": { "action": "uninstall", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-9", "actor": "desktop-ui" },
-      "phpCommands": { "command": "php83", "previousDefaultId": "php-manual", "defaultId": null, "replacedRuntimeId": null, "bindings": { "php85": "php-85" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+      "phpCommands": { "command": "php83", "previousDefaultId": "php-manual", "defaultId": null, "replacedRuntimeId": null, "bindings": { "composer85": "php-85", "php85": "php-85" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
       "phpFiles": { "installDirectory": "D:\\PHP\\8.3.0", "destinationDirectory": null, "iniPath": null, "backupPaths": [], "journalPath": null, "sourceIdentity": "fixture-source", "processes": [], "manualRemoval": "unregister" }
     } },
     { "name": "delete a manual PHP directory with a running process", "remove": ["phpCommands"], "set": {
@@ -91,6 +95,62 @@
     { "name": "rollback enabled PHP", "set": {
       "request": { "action": "rollback", "family": "php", "runtimeId": "php-8.3.1", "targetRuntimeId": "php-8.3.0", "idempotencyKey": "sample-8", "actor": "desktop-ui" },
       "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\MEnv\\client\\env\\php\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [] }
+    } },
+    { "name": "upgrade with managed extension migration", "remove": ["phpCommands"], "set": {
+      "request": { "action": "upgrade", "family": "php", "runtimeId": "php-8.3.0", "targetRuntimeId": null, "idempotencyKey": "sample-ext-migrate", "actor": "desktop-ui" },
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\PHP\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": ["xdebug", "redis.experimental"],
+        "extensionMigrations": [
+          { "dllName": "php_xdebug.dll", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "enabled": true, "action": "migrate", "reason": "Matching catalog artifact" },
+          { "dllName": "php_redis.experimental.dll", "artifactId": null, "enabled": false, "action": "keep-source", "reason": "Inactive external extension" }
+        ] }
+    } },
+    { "name": "rollback reuses target extensions", "set": {
+      "request": { "action": "rollback", "family": "php", "runtimeId": "php-8.3.1", "targetRuntimeId": "php-8.3.0", "idempotencyKey": "sample-ext-rollback", "actor": "desktop-ui" },
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\PHP\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": ["xdebug"],
+        "extensionMigrations": [{ "dllName": "php_xdebug.dll", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "enabled": true, "action": "reuse-target", "reason": "Verified target extension" }] }
+    } },
+    { "name": "install managed PHP extension", "remove": ["phpCommands"], "set": {
+      "request": { "action": "manage-php-extension", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-ext-install", "actor": "desktop-ui" },
+      "phpExtension": {
+        "action": "install", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "name": "xdebug", "version": "3.4.0", "previousVersion": null,
+        "dllPath": "C:\\PHP83\\ext\\php_xdebug.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 12345, "manual": false
+      }
+    } },
+    { "name": "uninstall a tracked extension from a manual PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "manage-php-extension", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-ext-uninstall", "actor": "desktop-ui" },
+      "phpExtension": {
+        "action": "uninstall", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "name": "xdebug", "version": "3.4.0", "previousVersion": "3.4.0",
+        "dllPath": "D:\\PHP83\\ext\\php_xdebug.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 12345, "manual": true
+      }
+    } },
+    { "name": "install Imagick in managed PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "manage-php-extension", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-imagick-install", "actor": "desktop-ui" },
+      "phpExtension": {
+        "action": "install", "artifactId": "php_imagick-3.8.1-8.3-nts-vs16-x64", "name": "imagick", "version": "3.8.1", "previousVersion": null,
+        "dllPath": "C:\\PHP83\\ext\\menv-imagick\\php_imagick.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 334336, "manual": false,
+        "runtimeFileCount": 169, "rootFileCount": 27, "bundleSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+    } },
+    { "name": "upgrade tracked Imagick in manual PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "manage-php-extension", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-imagick-upgrade", "actor": "desktop-ui" },
+      "phpExtension": {
+        "action": "upgrade", "artifactId": "php_imagick-3.8.1-8.3-nts-vs16-x64", "name": "imagick", "version": "3.8.1", "previousVersion": "3.8.0",
+        "dllPath": "D:/PHP83/EXT/menv-imagick/php_imagick.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 334336, "manual": true,
+        "runtimeFileCount": 169, "rootFileCount": 27, "bundleSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+    } },
+    { "name": "uninstall tracked Imagick from manual PHP", "remove": ["phpCommands"], "set": {
+      "request": { "action": "manage-php-extension", "family": "php", "runtimeId": "php-manual", "targetRuntimeId": null, "idempotencyKey": "sample-imagick-uninstall", "actor": "desktop-ui" },
+      "phpExtension": {
+        "action": "uninstall", "artifactId": "php_imagick-3.8.1-8.3-nts-vs16-x64", "name": "imagick", "version": "3.8.1", "previousVersion": "3.8.1",
+        "dllPath": "D:\\PHP83\\ext\\menv-imagick\\php_imagick.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 334336, "manual": true,
+        "runtimeFileCount": 169, "rootFileCount": 27, "bundleSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
     } },
     { "name": "save PHP site", "remove": ["phpCommands"], "set": {
       "request": { "action": "save-site", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-11", "actor": "desktop-ui" },
@@ -119,8 +179,62 @@
     } }
   ],
   "invalid": [
+    { "name": "Imagick without runtime file count", "variant": "install Imagick in managed PHP", "within": "phpExtension", "remove": "runtimeFileCount" },
+    { "name": "Imagick without root file count", "variant": "install Imagick in managed PHP", "within": "phpExtension", "remove": "rootFileCount" },
+    { "name": "Imagick without bundle digest", "variant": "install Imagick in managed PHP", "within": "phpExtension", "remove": "bundleSha256" },
+    { "name": "Imagick runtime file count includes the primary DLL", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "runtimeFileCount": 170 } },
+    { "name": "Imagick has more than 27 root DLLs", "variant": "upgrade tracked Imagick in manual PHP", "within": "phpExtension", "set": { "rootFileCount": 28 } },
+    { "name": "Imagick root file count expressed as text", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "rootFileCount": "27" } },
+    { "name": "Imagick bundle digest uses uppercase", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "bundleSha256": "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE" } },
+    { "name": "Imagick bundle digest has a trailing newline", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "bundleSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n" } },
+    { "name": "Imagick DLL flattened into ext", "variant": "uninstall tracked Imagick from manual PHP", "within": "phpExtension", "set": { "dllPath": "D:\\PHP83\\ext\\php_imagick.dll" } },
+    { "name": "Imagick DLL placed directly in the PHP root", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "dllPath": "C:\\PHP83\\php_imagick.dll" } },
+    { "name": "Imagick DLL placed in an arbitrary ext subdirectory", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "dllPath": "C:\\PHP83\\ext\\external\\php_imagick.dll" } },
+    { "name": "Imagick plan points to a different DLL in its bundle", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "dllPath": "C:\\PHP83\\ext\\menv-imagick\\CORE_RL_MagickCore_.dll" } },
+    { "name": "Imagick DLL path traverses a different PHP root", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "dllPath": "C:\\PHP83\\..\\PHP84\\ext\\menv-imagick\\php_imagick.dll" } },
+    { "name": "Imagick DLL path is remote", "variant": "install Imagick in managed PHP", "within": "phpExtension", "set": { "dllPath": "\\\\server\\PHP83\\ext\\menv-imagick\\php_imagick.dll" } },
+    { "name": "single DLL extension rejects runtime file count", "variant": "install managed PHP extension", "within": "phpExtension", "set": { "runtimeFileCount": 169 } },
+    { "name": "single DLL extension rejects root file count", "variant": "install managed PHP extension", "within": "phpExtension", "set": { "rootFileCount": 27 } },
+    { "name": "single DLL extension rejects a bundle digest", "variant": "install managed PHP extension", "within": "phpExtension", "set": { "bundleSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" } },
+    { "name": "single DLL extension rejects the Imagick directory", "variant": "install managed PHP extension", "within": "phpExtension", "set": { "dllPath": "C:\\PHP83\\ext\\menv-imagick\\php_xdebug.dll" } },
+    { "name": "missing PHP extension binding", "variant": "install managed PHP extension", "remove": "phpExtension" },
+    { "name": "unconfirmed manual PHP extension plan", "variant": "uninstall a tracked extension from a manual PHP", "set": { "requiresConfirmation": false } },
+    { "name": "PHP extension payload in an unrelated plan", "variant": "install managed PHP extension", "set": {
+      "request": { "action": "register", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-ext-install", "actor": "desktop-ui" }
+    } },
+    { "name": "PHP extension plan with an ini backup payload", "variant": "install managed PHP extension", "set": {
+      "backupSource": { "path": "C:\\PHP83\\php.ini", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+    } },
+    { "name": "PHP extension plan with a non-PHP runtime", "variant": "install managed PHP extension", "set": {
+      "request": { "action": "manage-php-extension", "family": "node", "runtimeId": "node-24", "targetRuntimeId": null, "idempotencyKey": "sample-ext-install", "actor": "desktop-ui" }
+    } },
+    { "name": "PHP extension plan with caller download URL", "variant": "install managed PHP extension", "set": {
+      "phpExtension": {
+        "action": "install", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "name": "xdebug", "version": "3.4.0", "previousVersion": null,
+        "dllPath": "C:\\PHP83\\ext\\php_xdebug.dll", "phpBuild": "PHP 8.3 NTS x64", "sourceIdentity": "fixture-source",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "size": 12345, "manual": false, "url": "https://example.invalid/extension"
+      }
+    } },
+    { "name": "upgrade cannot migrate an extension without a bound artifact", "variant": "upgrade with managed extension migration", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\PHP\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": ["xdebug"],
+        "extensionMigrations": [{ "dllName": "php_xdebug.dll", "artifactId": null, "enabled": true, "action": "migrate", "reason": "Matching catalog artifact" }] }
+    } },
+    { "name": "empty extension migration list is omitted", "variant": "upgrade with managed extension migration", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\PHP\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": [], "extensionMigrations": [] }
+    } },
+    { "name": "rollback cannot download an extension migration", "variant": "rollback reuses target extensions", "set": {
+      "phpUpgrade": { "artifactId": null, "sourceVersion": "8.3.1", "targetVersion": "8.3.0", "targetExecutable": "C:\\PHP\\8.3.0\\php.exe", "targetExists": true, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": ["xdebug"],
+        "extensionMigrations": [{ "dllName": "php_xdebug.dll", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "enabled": true, "action": "migrate", "reason": "Matching catalog artifact" }] }
+    } },
+    { "name": "unknown migration item field", "variant": "upgrade with managed extension migration", "set": {
+      "phpUpgrade": { "artifactId": "php-8.3.1-nts-x64", "sourceVersion": "8.3.0", "targetVersion": "8.3.1", "targetExecutable": "C:\\PHP\\8.3.1\\php.exe", "targetExists": false, "configSource": null, "configIdentity": "fixture-config", "extensions": [], "externalExtensions": ["xdebug"],
+        "extensionMigrations": [{ "dllName": "php_xdebug.dll", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "enabled": true, "action": "migrate", "reason": "Matching catalog artifact", "sourcePath": "C:\\Other\\php_xdebug.dll" }] }
+    } },
     { "name": "no preview", "remove": "phpCommands" },
     { "name": "arbitrary executable", "set": { "phpCommands": { "command": "php83", "previousDefaultId": null, "replacedRuntimeId": null, "defaultId": "php-83", "bindings": { "cmd": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } } },
+    { "name": "composer alias outside the version grammar", "set": { "phpCommands": { "command": "php83", "previousDefaultId": null, "replacedRuntimeId": null, "defaultId": "php-83", "bindings": { "composer835": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } } },
+    { "name": "composer alias with a trailing line break", "set": { "phpCommands": { "command": "php83", "previousDefaultId": null, "replacedRuntimeId": null, "defaultId": "php-83", "bindings": { "composer83\n": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } } },
+    { "name": "composer alias in the primary PHP command field", "set": { "phpCommands": { "command": "composer83", "previousDefaultId": null, "replacedRuntimeId": null, "defaultId": "php-83", "bindings": { "composer83": "php-83", "php83": "php-83" }, "pathHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } } },
     { "name": "save without content binding", "remove": "phpCommands", "set": { "request": { "action": "save-ini", "family": "php", "runtimeId": "php-83", "targetRuntimeId": null, "idempotencyKey": "sample-2", "actor": "desktop-ui" } } },
     { "name": "ini plaintext", "set": { "content": "sample" } },
     { "name": "project plan requires a file binding", "variant": "edit existing project configuration", "remove": "backupSource" },

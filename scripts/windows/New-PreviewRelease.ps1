@@ -9,6 +9,11 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $RepoRoot).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Output directory already exists; use a new release directory.' }
+Push-Location -LiteralPath $root
+try {
+    & node scripts/catalog/prepare-composer.mjs --verify
+    if ($LASTEXITCODE -ne 0) { throw 'Composer build cache verification failed.' }
+} finally { Pop-Location }
 $version = (Get-Content -LiteralPath (Join-Path $root 'apps/tauri/package.json') -Raw | ConvertFrom-Json).version
 $commit = git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source commit.' }
@@ -19,6 +24,7 @@ $installerName = "cxszn_menv_${version}_x64-setup.exe"
 $sources = @{
     'MEnv.exe' = (Join-Path $releaseRoot 'MEnv.exe')
     'bin/cxszn-menv.exe' = (Join-Path $releaseRoot 'cxszn-menv.exe')
+    'bin/composer.phar' = (Join-Path $root 'runtime-cache/composer/composer.phar')
     'docs/README.zh-CN.md' = (Join-Path $root 'docs/README.zh-CN.md')
     'docs/windows-preview.zh-CN.md' = (Join-Path $root 'docs/windows-preview.zh-CN.md')
     'docs/THIRD-PARTY-NOTICES.md' = (Join-Path $root 'THIRD-PARTY-NOTICES.md')

@@ -1,5 +1,5 @@
 use super::*;
-use cxszn_menv_domain::PhpUpgradeBinding;
+use cxszn_menv_domain::{PhpExtensionMigration, PhpExtensionMigrationAction, PhpUpgradeBinding};
 use cxszn_menv_ports::PhpUpgradeStore;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,6 +11,7 @@ const ARTIFACT: &str = "php-8.3.15-nts-x64";
 struct UpgradeStore {
     calls: AtomicUsize,
     bad_module: bool,
+    migrations: Vec<PhpExtensionMigration>,
 }
 
 impl PhpUpgradeStore for UpgradeStore {
@@ -34,6 +35,7 @@ impl PhpUpgradeStore for UpgradeStore {
             config_identity: "bound".into(),
             extensions: vec!["curl".into()],
             external_extensions: vec![],
+            extension_migrations: self.migrations.clone(),
         })
     }
 
@@ -152,12 +154,15 @@ fn patch_upgrade_and_offline_rollback_preserve_the_correct_default_and_replay_on
         }
         let plan = upgrade(&service, &old, &store);
         let next = RuntimeId::windows_php(TARGET).unwrap();
-        assert_eq!(plan.php_commands.as_ref().unwrap().bindings["php83"], next);
+        let bindings = &plan.php_commands.as_ref().unwrap().bindings;
+        assert_eq!(bindings["php83"], next);
+        assert_eq!(bindings["composer83"], next);
         apply(&service, &plan, &store);
         let state = service.store.load().unwrap();
         assert_eq!(state.runtimes.len(), 3);
         assert_eq!(state.runtimes[0].activation, Activation::Disabled);
         assert_eq!(state.path_lease.php_commands["php85"], other);
+        assert_eq!(state.path_lease.php_commands["composer85"], other);
         assert_eq!(
             state.path_lease.php_commands["php"],
             if manual_default {
@@ -165,6 +170,10 @@ fn patch_upgrade_and_offline_rollback_preserve_the_correct_default_and_replay_on
             } else {
                 next.clone()
             }
+        );
+        assert_eq!(
+            state.path_lease.php_commands["composer"],
+            state.path_lease.php_commands["php"]
         );
         assert_eq!(
             state
@@ -187,9 +196,14 @@ fn patch_upgrade_and_offline_rollback_preserve_the_correct_default_and_replay_on
         apply(&service, &back, &store);
         let state = service.store.load().unwrap();
         assert_eq!(state.path_lease.php_commands["php83"], old);
+        assert_eq!(state.path_lease.php_commands["composer83"], old);
         assert_eq!(
             state.path_lease.php_commands["php"],
             if manual_default { other } else { old.clone() }
+        );
+        assert_eq!(
+            state.path_lease.php_commands["composer"],
+            state.path_lease.php_commands["php"]
         );
         assert!(
             upgrade(&service, &old, &store)
@@ -269,6 +283,45 @@ fn rejects_manual_cross_branch_tampered_and_unapproved_upgrades_before_effects()
     assert_eq!(
         service.apply_php_upgrade(&plan, Some(&token), &store),
         Err(ApplicationError::PlanTampered)
+    );
+    assert_eq!(store.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn blocked_extension_migration_is_visible_but_cannot_be_approved_or_applied() {
+    let (service, old, _) = fixture();
+    let earlier = upgrade(&service, &old, &UpgradeStore::default());
+    let legacy = serde_json::to_value(&earlier).unwrap();
+    assert!(legacy.get("phpExtension").is_none());
+    assert!(legacy["phpUpgrade"].get("extensionMigrations").is_none());
+    assert_eq!(
+        serde_json::from_value::<ChangePlan>(legacy).unwrap(),
+        earlier
+    );
+    let token = service.issue_confirmation_token(&earlier).unwrap();
+    let store = UpgradeStore {
+        migrations: vec![PhpExtensionMigration {
+            dll_name: "php_test.dll".into(),
+            artifact_id: None,
+            enabled: true,
+            action: PhpExtensionMigrationAction::Block,
+            reason: "当前扩展没有匹配的目标版本".into(),
+        }],
+        ..Default::default()
+    };
+    let plan = upgrade(&service, &old, &store);
+    assert_eq!(
+        plan.php_upgrade.as_ref().unwrap().extension_migrations,
+        store.migrations
+    );
+    let error = service
+        .validate_php_upgrade_approval(&plan, &store)
+        .unwrap_err();
+    assert!(error.to_string().contains(&store.migrations[0].reason));
+    assert_eq!(service.issue_confirmation_token(&plan), Err(error.clone()));
+    assert_eq!(
+        service.apply_php_upgrade(&earlier, Some(&token), &store),
+        Err(error)
     );
     assert_eq!(store.calls.load(Ordering::Relaxed), 0);
 }

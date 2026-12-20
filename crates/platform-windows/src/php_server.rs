@@ -210,7 +210,18 @@ pub fn start_configured(
             ini.as_ref().map(|(path, _)| path.as_str()),
             router.as_ref().map(|(path, _)| path.as_str()),
         );
-        let server = spawn(&exe, &args, root, log.try_clone().map_err(log_error)?)?;
+        let imagick = if ini.is_some() {
+            crate::php_extensions::verified_imagick_directory(executable)?
+        } else {
+            None
+        };
+        let server = spawn(
+            &exe,
+            &args,
+            root,
+            log.try_clone().map_err(log_error)?,
+            imagick.as_deref(),
+        )?;
         server.wait_ready(port, Duration::from_secs(5))?;
         writeln!(log, "已确认 PHP 服务进程正在本机监听。").map_err(log_error)?;
         Ok(server)
@@ -263,17 +274,33 @@ fn server_args(root: &str, port: u16, ini: Option<&str>, router: Option<&str>) -
     args
 }
 
-fn server_environment(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<u16> {
+fn server_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    imagick: Option<&Path>,
+) -> Vec<u16> {
+    use crate::php_extension_probe::IMAGICK_ENV;
     let mut vars: Vec<_> = vars
         .into_iter()
         .filter(|(key, _)| {
-            !["PHPRC", "PHP_INI_SCAN_DIR", "PHP_CLI_SERVER_WORKERS"]
-                .iter()
-                .any(|name| key.eq_ignore_ascii_case(name))
+            ![
+                "PHPRC",
+                "PHP_INI_SCAN_DIR",
+                "PHP_CLI_SERVER_WORKERS",
+                "MENV_IMAGICK_DIR",
+            ]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+                && !(imagick.is_some()
+                    && IMAGICK_ENV
+                        .iter()
+                        .any(|name| key.eq_ignore_ascii_case(name)))
         })
         .collect();
     // An empty scan directory also disables PHP's built-in directory scan.
     vars.push(("PHP_INI_SCAN_DIR".into(), OsString::new()));
+    if let Some(directory) = imagick {
+        vars.extend(IMAGICK_ENV.map(|key| (key.into(), directory.as_os_str().to_owned())));
+    }
     vars.sort_by_cached_key(|(key, _)| {
         let mut units: Vec<_> = key.encode_wide().collect();
         unsafe { CharUpperBuffW(&mut units) };
@@ -294,7 +321,13 @@ fn startup_error(e: windows::core::Error) -> PortError {
     PortError::Platform(format!("无法启动受控的 PHP 服务进程。{e}"))
 }
 
-fn spawn(exe: &str, args: &str, cwd: &str, log: File) -> Result<PhpServer, PortError> {
+fn spawn(
+    exe: &str,
+    args: &str,
+    cwd: &str,
+    log: File,
+    imagick: Option<&Path>,
+) -> Result<PhpServer, PortError> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     let startup = STARTUPINFOW {
@@ -305,7 +338,7 @@ fn spawn(exe: &str, args: &str, cwd: &str, log: File) -> Result<PhpServer, PortE
     let mut command = format!("\"{exe}\" {args}\0")
         .encode_utf16()
         .collect::<Vec<_>>();
-    let environment = server_environment(std::env::vars_os());
+    let environment = server_environment(std::env::vars_os(), imagick);
     // Bind the suspended process before it can execute PHP or create descendants.
     unsafe {
         let raw_job = CreateJobObjectW(None, PCWSTR::null()).map_err(startup_error)?;

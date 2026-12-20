@@ -27,6 +27,7 @@ impl Fixture {
             "--exact php_server::tests::listener_child --skip menv-listener-child",
             self.0.to_str().unwrap(),
             open_log(&self.log()).unwrap(),
+            None,
         )
         .unwrap()
     }
@@ -296,11 +297,35 @@ fn server_environment_filters_php_overrides_case_insensitively() {
         ("Php_Cli_Server_Workers", "4"),
         ("Path", r"C:\工具"),
     ];
-    let block = server_environment(vars.map(|(key, value)| (key.into(), value.into())));
+    let block = server_environment(vars.map(|(key, value)| (key.into(), value.into())), None);
     assert_eq!(
         String::from_utf16(&block).unwrap(),
         "Path=C:\\工具\0PHP_INI_SCAN_DIR=\0\0"
     );
+}
+
+#[test]
+fn imagick_settings_are_local_to_the_server_and_never_override_path() {
+    let vars = [
+        ("Path", r"C:\工具"),
+        ("magick_coder_module_path", "unrelated"),
+        ("MENV_IMAGICK_DIR", "unrelated"),
+        ("MAGICK_HOME", "unrelated"),
+    ];
+    let location = Path::new(r"D:\PHP 测试\ext\menv-imagick");
+    let vars = vars.map(|(name, value)| (name.into(), value.into()));
+    let env = String::from_utf16(&server_environment(vars.clone(), Some(location))).unwrap();
+    assert!(env.contains("Path=C:\\工具\0") && !env.contains("unrelated"));
+    for key in [
+        "MENV_IMAGICK_DIR",
+        "MAGICK_CODER_MODULE_PATH",
+        "MAGICK_FILTER_MODULE_PATH",
+        "MAGICK_HOME",
+    ] {
+        assert!(env.contains(&format!("{key}={}\0", location.display())));
+    }
+    let ordinary = String::from_utf16(&server_environment(vars, None)).unwrap();
+    assert!(ordinary.contains("MAGICK_HOME=unrelated\0"));
 }
 
 #[test]

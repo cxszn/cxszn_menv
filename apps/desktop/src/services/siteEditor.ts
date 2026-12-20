@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type {
-  PhpSite, PhpSiteIniMode, PhpSiteInspection, PhpSiteInspectionInput, PhpSiteServerMode, RuntimeService,
+  PhpSite, PhpSiteExtensionReport, PhpSiteExtensionRequirement, PhpSiteExtensionStatus,
+  PhpSiteIniMode, PhpSiteInspection, PhpSiteInspectionInput, PhpSiteServerMode, RuntimeService,
 } from '../types/runtime';
 import { phpSitePathKey } from './phpSiteFields';
 
@@ -123,6 +124,78 @@ export function useSiteProjectEditor(
   return {
     projectRoot, runDirectory, serverMode, iniMode, iniPath, suggestedIniPath, useSuggestedIni, projectIniSelected, projectIniAction,
     report, directories, detectedDirectory,
-    inspectPending, inspectError, saveBlocked, startBlocked, refresh,
+    inspectPending, inspectError, saveBlocked, startBlocked, input, refresh,
   };
+}
+
+type ExtensionCheckState =
+  | { phase: 'idle' | 'pending' | 'stale' | 'cancelled' }
+  | { phase: 'ready'; report: PhpSiteExtensionReport }
+  | { phase: 'error'; message: string };
+
+export function useSiteExtensionCheck(
+  target: () => PhpSiteInspectionInput | null,
+  revision: () => unknown,
+  check: RuntimeService['checkPhpSiteExtensions'],
+  describeError: (cause: unknown, fallback: string) => string,
+) {
+  const state = shallowRef<ExtensionCheckState>({ phase: 'idle' });
+  let sequence = 0;
+
+  async function run() {
+    const input = target();
+    if (!input || state.value.phase === 'pending') return;
+    const request = ++sequence;
+    state.value = { phase: 'pending' };
+    try {
+      const report = await check(input);
+      if (request === sequence) state.value = { phase: 'ready', report };
+    } catch (cause) {
+      if (request === sequence) state.value = { phase: 'error', message: describeError(cause, '无法检查 Composer 扩展需求') };
+    }
+  }
+
+  function cancel() {
+    if (state.value.phase !== 'pending') return;
+    sequence++;
+    state.value = { phase: 'cancelled' };
+  }
+
+  watch(() => JSON.stringify([target(), revision()]), () => {
+    sequence++;
+    if (state.value.phase !== 'idle') state.value = { phase: 'stale' };
+  }, { flush: 'sync' });
+  onScopeDispose(() => { sequence++; });
+  return { state, run, cancel };
+}
+
+const extensionStatusOrder: Record<PhpSiteExtensionStatus, number> = {
+  missing: 0, versionMismatch: 1, needsReview: 2, satisfied: 3,
+};
+
+export function groupSiteExtensionRequirements(
+  requirements: PhpSiteExtensionRequirement[],
+  includeDevelopment: boolean,
+) {
+  const groups = new Map<string, {
+    extension: string;
+    status: PhpSiteExtensionStatus;
+    declarations: PhpSiteExtensionRequirement[];
+  }>();
+  for (const requirement of requirements) {
+    if (requirement.devOnly && !includeDevelopment) continue;
+    const extension = requirement.extension.toLowerCase().replace(/^ext-/, '');
+    const group = groups.get(extension);
+    if (!group) {
+      groups.set(extension, { extension, status: requirement.status, declarations: [requirement] });
+      continue;
+    }
+    if (group.declarations.some(({ constraint, source, devOnly, status, installedVersion }) =>
+      constraint === requirement.constraint && source === requirement.source && devOnly === requirement.devOnly
+      && status === requirement.status && installedVersion === requirement.installedVersion)) continue;
+    group.declarations.push(requirement);
+    if (extensionStatusOrder[requirement.status] < extensionStatusOrder[group.status]) group.status = requirement.status;
+  }
+  return [...groups.values()].sort((first, second) => extensionStatusOrder[first.status] - extensionStatusOrder[second.status]
+    || first.extension.localeCompare(second.extension));
 }

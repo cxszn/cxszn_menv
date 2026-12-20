@@ -2,6 +2,17 @@ use super::*;
 use cxszn_menv_domain::{Architecture, Health, PhpThreadSafety, PhpUpgradeBinding};
 use cxszn_menv_ports::PhpUpgradeStore;
 
+pub(super) fn check_migrations(binding: &PhpUpgradeBinding) -> Result<(), ApplicationError> {
+    if let Some(blocked) = binding
+        .extension_migrations
+        .iter()
+        .find(|item| item.action == cxszn_menv_domain::PhpExtensionMigrationAction::Block)
+    {
+        return Err(PortError::InvalidPath(blocked.reason.clone()).into());
+    }
+    Ok(())
+}
+
 fn version(value: &str) -> Result<(u32, u32, u32), ApplicationError> {
     let mut parts = value.split('.');
     let mut number = || parts.next().and_then(|p| p.parse::<u32>().ok());
@@ -269,6 +280,7 @@ impl<S: EnvironmentStore, P: UserPathStore> Orchestrator<S, P> {
             version,
             files,
         )?;
+        check_migrations(&binding)?;
         if &binding != approved || commands != plan.php_commands {
             return Err(ApplicationError::StateChanged);
         }

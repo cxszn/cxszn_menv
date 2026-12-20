@@ -101,6 +101,11 @@ describe('PHP file confirmation', () => {
     expect(html).toContain('将移除 MEnv 的默认 php 映射');
     expect(html).toContain('未发现本版本运行中的 PHP 进程');
     expect(html).not.toContain('强制停止');
+    const composerHtml = await renderToString(createSSRApp(PhpFilesConfirmDialog, {
+      runtime, plan: { ...plan, phpCommands: { command: 'php83', previousDefaultId: runtime!.id, defaultId: null, bindings: {} } },
+      action: 'uninstall', previousBindings: { composer: runtime!.id, composer83: runtime!.id },
+    }));
+    expect(composerHtml).toContain('移除 MEnv 的 composer、composer83 映射');
   });
 
   it('shows the interruption and the confirmed process scope on uninstall', async () => {
@@ -162,14 +167,15 @@ describe('PHP file confirmation', () => {
 
   it('keeps retry and failure visible after the core file change', async () => {
     const service = createMockRuntimeService();
-    const { runtimes: [runtime] } = await service.getSnapshot();
+    const { runtimes: [runtime], pathLease } = await service.getSnapshot();
     const plan = await service.planPhpFiles('migrate', runtime!.id);
     plan.phpFiles.iniPath = plan.phpFiles.installDirectory + '\\php.ini';
-    const preview = await renderToString(createSSRApp(PhpFilesConfirmDialog, { runtime, plan, action: 'migrate' }));
+    const preview = await renderToString(createSSRApp(PhpFilesConfirmDialog, { runtime, plan, action: 'migrate', previousBindings: pathLease.phpCommands }));
     expect(preview).toContain('已启动的 PHP 进程继续运行');
     expect(preview).toContain('随目录迁移的 php.ini');
     expect(preview).toContain(plan.phpFiles.iniPath);
     expect(preview).not.toContain('强制停止');
+    expect(preview).toContain('composer、composer83 将指向 PHP 8.3.14');
     const html = await renderToString(createSSRApp(PhpFilesConfirmDialog, {
       runtime, plan, action: 'migrate', cleanup: true, error: '旧目录正被占用',
     }));

@@ -189,7 +189,14 @@ pub fn parse_php_catalog(json: &str) -> Result<PhpCatalogDocument, CatalogError>
     let catalog: PhpCatalogDocument = serde_json::from_value(raw.clone())
         .map_err(|error| CatalogError::Parse(error.to_string()))?;
     validate_php_catalog(&catalog)?;
-    verify_catalog_signature(&raw, &catalog)?;
+    verify_catalog_signature(
+        &raw,
+        catalog.signature.as_ref(),
+        &catalog.generated_at,
+        &catalog.expires_at,
+        &catalog.policy.min_app_version,
+        CatalogUse::NewOperation(OffsetDateTime::now_utc()),
+    )?;
     Ok(catalog)
 }
 
@@ -636,11 +643,24 @@ fn validate_php_artifact(artifact: &PhpCatalogArtifact) -> Result<(), CatalogErr
     Ok(())
 }
 
+pub(crate) enum CatalogUse {
+    NewOperation(OffsetDateTime),
+    // Read-only comparison with the file digests pinned into the shipped launcher.
+    InstalledFiles,
+}
+
 /// Verify the signed catalog against the embedded trust root.  The payload is
 /// canonicalized with the same sorted-object-key algorithm used by the shared
 /// TypeScript core (`stableStringify`), while retaining omitted optional fields
 /// exactly as they appeared in the signed JSON.
-fn verify_catalog_signature(raw: &Value, catalog: &PhpCatalogDocument) -> Result<(), CatalogError> {
+pub(crate) fn verify_catalog_signature(
+    raw: &Value,
+    signature: Option<&PhpCatalogSignature>,
+    generated_at: &str,
+    expires_at: &str,
+    min_app_version: &str,
+    usage: CatalogUse,
+) -> Result<(), CatalogError> {
     let trust_root: RuntimeTrustRoot = serde_json::from_str(EMBEDDED_RUNTIME_TRUST_ROOT_JSON)
         .map_err(|error| CatalogError::SignatureInvalid(error.to_string()))?;
     if trust_root.schema_version != "1" || trust_root.purpose != "runtime-catalog" {
@@ -648,9 +668,8 @@ fn verify_catalog_signature(raw: &Value, catalog: &PhpCatalogDocument) -> Result
             "embedded trust root metadata is invalid".to_owned(),
         ));
     }
-    let signature = catalog
-        .signature
-        .as_ref()
+    let signature = signature
+        .filter(|signature| signature.algorithm == "ed25519")
         .ok_or_else(|| CatalogError::SignatureInvalid("catalog signature is missing".to_owned()))?;
     let key = trust_root
         .keys
@@ -660,9 +679,12 @@ fn verify_catalog_signature(raw: &Value, catalog: &PhpCatalogDocument) -> Result
     if key.algorithm != "ed25519" || key.revoked {
         return Err(CatalogError::KeyNotTrusted(key.key_id.clone()));
     }
-    let now = OffsetDateTime::now_utc();
-    let generated = parse_rfc3339(&catalog.generated_at, "generated_at")?;
-    let expires = parse_rfc3339(&catalog.expires_at, "expires_at")?;
+    let generated = parse_rfc3339(generated_at, "generated_at")?;
+    let now = match usage {
+        CatalogUse::NewOperation(now) => now,
+        CatalogUse::InstalledFiles => generated,
+    };
+    let expires = parse_rfc3339(expires_at, "expires_at")?;
     if expires <= generated {
         return Err(CatalogError::InvalidMetadata(
             "catalog expires_at must be after generated_at".to_owned(),
@@ -687,7 +709,7 @@ fn verify_catalog_signature(raw: &Value, catalog: &PhpCatalogDocument) -> Result
             key.key_id
         )));
     }
-    if compare_versions(APP_VERSION, &catalog.policy.min_app_version)? < 0 {
+    if compare_versions(APP_VERSION, min_app_version)? < 0 {
         return Err(CatalogError::MinimumAppVersion);
     }
 

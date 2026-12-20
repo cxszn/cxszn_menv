@@ -106,6 +106,51 @@ describe('shared PHP extension draft', () => {
     );
   });
 
+  it('enables a private managed DLL with an absolute path without changing extension_dir or external templates', () => {
+    const ini = 'extension_dir = "ext"\n;extension=php_imagick.dll\n;extension="S:\\external\\php_imagick.dll"\n';
+    const dllPath = directory + '\\menv-imagick\\php_imagick.dll';
+    const extension = { name: 'imagick', fileName: 'php_imagick.dll', directive: 'extension' as const, active: 0, dllPath };
+    expect(togglePhpIniExtension(ini, extension, directory, true)).toBe(ini + `extension = "${dllPath}"\n`);
+    const dollarPath = 'R:\\Local $PHP\\ext\\menv-imagick\\php_imagick.dll';
+    expect(togglePhpIniExtension('', { ...extension, dllPath: dollarPath }, directory, true))
+      .toBe('extension = "R:\\Local \\$PHP\\ext\\menv-imagick\\php_imagick.dll"\r\n');
+    const active = `extension="${dllPath}"`;
+    expect(togglePhpIniExtension(active, { ...extension, active: 1 }, directory, false)).toBe(';' + active);
+  });
+
+  it('uses an unescaped child environment variable only for a non-ASCII managed Imagick path', () => {
+    const extensionDir = 'D:\\开发环境\\PHP\\ext';
+    const dllPath = extensionDir + '\\menv-imagick\\php_imagick.dll';
+    const extension = { name: 'imagick', fileName: 'php_imagick.dll', directive: 'extension' as const, active: 0, dllPath };
+    const ini = `extension_dir="ext"\n;extension="${dllPath}" ; keep\n`;
+    const enabled = 'extension_dir="ext"\nextension="${MENV_IMAGICK_DIR}\\php_imagick.dll" ; keep\n';
+    expect(togglePhpIniExtension(ini, extension, extensionDir, true)).toBe(enabled);
+    const [parsed] = getPhpIniExtensions(enabled, [], extensionDir, [dllPath]);
+    expect(parsed).toMatchObject({ name: 'imagick', dllPath, active: 1 });
+    expect(parsed?.customPath).toBeUndefined();
+    const disabled = togglePhpIniExtension(enabled, parsed!, extensionDir, false);
+    expect(disabled).toBe('extension_dir="ext"\n;extension="${MENV_IMAGICK_DIR}\\php_imagick.dll" ; keep\n');
+    expect(togglePhpIniExtension(disabled, extension, extensionDir, true)).toBe(enabled);
+    const curl = { ...extension, name: 'curl', fileName: 'php_curl.dll', dllPath: extensionDir + '\\php_curl.dll' };
+    expect(togglePhpIniExtension('', curl, extensionDir, true)).toBe(`extension = "${curl.dllPath}"\r\n`);
+  });
+
+  it('leaves external same-name and escaped variable declarations untouched when toggling managed Imagick', () => {
+    const extensionDir = 'D:\\开发环境\\PHP\\ext';
+    const dllPath = extensionDir + '\\menv-imagick\\php_imagick.dll';
+    const extension = { name: 'imagick', fileName: 'php_imagick.dll', directive: 'extension' as const, active: 1, dllPath };
+    const owned = 'extension="${MENV_IMAGICK_DIR}\\php_imagick.dll"\n';
+    const external = 'extension="D:\\Other\\php_imagick.dll"\nextension="\\${MENV_IMAGICK_DIR}\\php_imagick.dll"\nextension=php_curl.dll\n';
+    expect(togglePhpIniExtension(owned + external, extension, extensionDir, false)).toBe(';' + owned + external);
+    expect(togglePhpIniExtension(external, extension, extensionDir, false)).toBe(external);
+    expect(togglePhpIniExtension(external, { ...extension, active: 0 }, extensionDir, true)).toBe(external);
+    const [escaped] = getPhpIniExtensions('extension="\\${MENV_IMAGICK_DIR}\\php_imagick.dll"', [], extensionDir, [dllPath]);
+    expect(escaped?.customPath).toBe(true);
+    const [unowned] = getPhpIniExtensions(owned, [], extensionDir);
+    expect(unowned).toMatchObject({ fileName: null, active: 1, customPath: true });
+    expect(unowned?.dllPath).toBeUndefined();
+  });
+
   it('keeps extension-looking fragments inside multiline settings untouched', () => {
     const ini = 'vendor.unknown="some value\nextension=curl\nmore text"\nextension=mbstring\n';
     expect(validatePhpIni(ini).valid).toBe(true);

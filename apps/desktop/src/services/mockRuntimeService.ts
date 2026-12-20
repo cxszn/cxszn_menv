@@ -1,8 +1,8 @@
 import phpCatalog from '../../../../catalog/manifests/php-windows-official.json';
-import { getPhpIniExtensions } from './phpIni';
+import { getPhpIniExtensions, togglePhpIniExtension } from './phpIni';
 import { phpSiteName, phpSitePathKey } from './phpSiteFields';
 import { frameworkLabels, isBlockedWebPort } from './siteProject';
-import { canUpgradeTo, latestPhpUpgrade, matchesPhpArtifact, phpBuildKey, previousPhpUpgradeRuntime } from './phpVersions';
+import { canUpgradeTo, comparePhpVersions, latestPhpUpgrade, matchesPhpArtifact, phpBuildKey, previousPhpUpgradeRuntime, supportsBundledComposer } from './phpVersions';
 import { TauriRuntimeError } from './tauriRuntimeService';
 import { isLegacyManagedPhpPath, managedPhpPath, manualPhpPath } from '../types/runtime';
 import type {
@@ -10,6 +10,11 @@ import type {
   EnvironmentSnapshot,
   PhpChangeAction,
   PhpCommandChange,
+  PhpExtensionAction,
+  PhpExtensionBinding,
+  PhpExtensionMigration,
+  PhpExtensionOption,
+  PhpExtensionPlan,
   PhpFileAction,
   PhpFilePlan,
   PhpHistoryEntry,
@@ -17,6 +22,7 @@ import type {
   PhpIniResult,
   PhpServerInfo,
   PhpSite,
+  PhpSiteExtensionRequirement,
   PhpSiteInspection,
   PhpSiteInspectionInput,
   PhpSiteProject,
@@ -38,6 +44,10 @@ const previewSitesKey = 'cxszn-menv-preview-php-sites';
 const legacyIniPath = (executable: string) => appData + '\\php-ini\\' + executable[0] + '\\' + executable.slice(3) + '\\php.ini';
 const exampleSiteIni = 'C:\\Projects\\site-config\\php.ini';
 const defaultIni = ';extension=mbstring\r\n;zend_extension=opcache\r\n';
+const bundledExtensions = ['curl', 'fileinfo', 'mbstring', 'opcache', 'openssl', 'pdo_mysql', 'sodium', 'zip'];
+const previewExtensionVersions = { redis: '6.3.0', xdebug: '3.5.3', igbinary: '3.2.16', apcu: '5.1.28', mongodb: '2.6.0', imagick: '3.8.1', memcached: null, yaml: '2.3.0' };
+const extensionFileName = (name: string) => `php_${name}.dll`;
+const previewExtensionId = (name: string, version: string, build: string) => `${name}-${version}-${build}`;
 const projectIniPath = (projectRoot: string) => projectRoot + '\\.cxszn_menv\\php.ini';
 const protectedSiteDirectories = new Set([
   'app', 'application', 'backup', 'backups', 'bootstrap', 'cache', 'config', 'configs', 'configuration',
@@ -193,6 +203,10 @@ export function createMockRuntimeService(
     ['D:\\DevTools\\php-7.4.33\\php.ini', defaultIni + 'memory_limit=128M\r\n'],
   ]);
   const projectIniFiles = new Map<string, string>();
+  const extensionPlans = new Map<string, { runtimeId: string; plan: PhpExtensionPlan }>();
+  const installedExtensions = new Map<string, Record<string, string>>([
+    [initialRuntimes[0]!.path!, { redis: '6.1.0' }],
+  ]);
   const filePlans = new Map<string, { action: PhpFileAction; runtime: RuntimeRecord; plan: PhpFilePlan }>();
   const unregisteredPhp = new Map<string, RuntimeRecord>();
   const upgradePlans = new Map<string, {
@@ -202,6 +216,7 @@ export function createMockRuntimeService(
     pathLease: EnvironmentSnapshot['pathLease'];
     configPath: string;
     configContent: string | undefined;
+    extensionInventory: Record<string, string> | undefined;
   }>();
   const phpHistory: PhpHistoryEntry[] = [];
   const phpProcesses = new Map<string, { server: PhpServerInfo; createdAt: string }>();
@@ -212,7 +227,9 @@ export function createMockRuntimeService(
   let snapshot: EnvironmentSnapshot = {
     platform: 'windows',
     platformLabel: 'Windows 11 · 当前用户',
-    pathLease: { enabled: true, runtimeId: 'php-8.3-x64-nts', phpCommands: { php: 'php-8.3-x64-nts', php83: 'php-8.3-x64-nts' } },
+    pathLease: { enabled: true, runtimeId: 'php-8.3-x64-nts', phpCommands: {
+      php: 'php-8.3-x64-nts', php83: 'php-8.3-x64-nts', composer: 'php-8.3-x64-nts', composer83: 'php-8.3-x64-nts',
+    } },
     runtimes: structuredClone(initialRuntimes),
     activities: structuredClone(initialActivities),
     lastScanAt: '今天 09:41',
@@ -259,6 +276,82 @@ export function createMockRuntimeService(
     const path = phpIniPath(executable);
     const content = iniFiles.get(path);
     return content === undefined ? (managed ? pendingLegacyIni(executable) : null) : { path, content };
+  }
+
+  function extensionOptions(runtime: RuntimeRecord, executable: string): PhpExtensionOption[] {
+    const build = phpBuildKey(runtime, runtime.ts);
+    const supported = build && runtime.architecture === 'x64' && /^8\.[345]\./.test(runtime.version);
+    const installed = installedExtensions.get(executable);
+    const readOnly = !managedPhpPath(runtime) && !manualPhpPath(runtime);
+    return Object.entries(previewExtensionVersions).map(([name, latest]) => {
+      const version = installed?.[name] ?? null;
+      const available = supported ? latest : null;
+      return {
+        name, fileName: extensionFileName(name), installed: version,
+        installedArtifactId: version && build ? previewExtensionId(name, version, build) : null,
+        available, artifactId: !readOnly && build && available ? previewExtensionId(name, available, build) : null,
+        canUpgrade: !readOnly && version !== null && available !== null && comparePhpVersions(available, version) > 0,
+        reason: readOnly ? '请先登记扫描发现的 PHP。' : available ? null
+          : !latest ? '此扩展需要额外运行库，当前不提供一键安装。' : '模拟清单中没有适配此 PHP 构建的扩展包。',
+      };
+    });
+  }
+
+  function extensionFiles(executable: string) {
+    return [...bundledExtensions, ...Object.keys(installedExtensions.get(executable) ?? {}).filter((name) => name !== 'imagick')].map(extensionFileName);
+  }
+
+  function privateExtensionDlls(executable: string) {
+    return installedExtensions.get(executable)?.imagick ? [phpDirectory(executable) + '\\ext\\menv-imagick\\php_imagick.dll'] : [];
+  }
+
+  function extensionModules(runtime: RuntimeRecord, executable: string, content: string): { loaded: Record<string, string>; hadStartupDiagnostics: boolean } {
+    const installed = installedExtensions.get(executable);
+    const configured = getPhpIniExtensions(content, extensionFiles(executable), phpDirectory(executable) + '\\ext', privateExtensionDlls(executable))
+      .filter(({ active }) => active > 0);
+    return {
+      loaded: { ...builtInExtensions(runtime), ...Object.fromEntries(configured
+        .filter(({ fileName, customPath }) => fileName && !customPath)
+        .map(({ name }) => [name, installed?.[name] ?? runtime.version])) },
+      hadStartupDiagnostics: configured.some(({ fileName, customPath, active }) => !fileName || customPath || active > 1),
+    };
+  }
+
+  function builtInExtensions(runtime: RuntimeRecord) {
+    return Object.fromEntries(['bcmath', 'ctype', 'dom', 'filter', 'hash', 'json', 'pcre', 'pdo', 'session', 'tokenizer', 'xml']
+      .map((name) => [name, runtime.version]));
+  }
+
+  function bindExtension(runtimeId: string, action: PhpExtensionAction, artifactId: string, externalConfirmed: boolean): PhpExtensionBinding {
+    const { runtime, executable } = iniRuntime(runtimeId);
+    const manual = Boolean(manualPhpPath(runtime));
+    if (!manual && !managedPhpPath(runtime)) throw webError('请先登记扫描发现的 PHP。', 'RUNTIME_NOT_MANAGED');
+    if (manual && !externalConfirmed) throw webError('请先确认修改第三方 PHP 安装。', 'CONFIRMATION_REQUIRED');
+    const option = extensionOptions(runtime, executable).find((item) =>
+      (action === 'uninstall' ? item.installedArtifactId : item.artifactId) === artifactId);
+    if (!option || (action === 'install' && option.installed) || (action === 'upgrade' && !option.canUpgrade)) {
+      throw webError('PHP 扩展的可用版本或安装状态已经变更。', 'STATE_CHANGED');
+    }
+    if (action === 'uninstall') {
+      const config = effectiveVersionIni(executable, !manual);
+      const siteIniPaths = [...phpSites, ...Array.from(phpProcesses.values(), ({ server }) => server)]
+        .filter((site) => phpSitePathKey(site.executablePath) === phpSitePathKey(executable) && site.project?.iniMode === 'custom')
+        .flatMap(({ project }) => project?.iniPath ? [phpSitePathKey(project.iniPath)] : []);
+      const configs = [config?.content, ...siteIniPaths.map((path) => projectIniFiles.get(path))];
+      if (configs.some((content) => getPhpIniExtensions(content ?? '', [option.fileName], phpDirectory(executable) + '\\ext')
+        .some(({ name, active }) => name === option.name && active > 0))) {
+        throw webError('PHP 或网站的 php.ini 仍在使用此扩展。', 'INVALID_PATH');
+      }
+    }
+    return {
+      action, artifactId, name: option.name,
+      version: (action === 'uninstall' ? option.installed : option.available)!, previousVersion: option.installed,
+      dllPath: phpDirectory(executable) + '\\ext\\' + (option.name === 'imagick' ? 'menv-imagick\\' : '') + option.fileName,
+      phpBuild: phpBuildKey(runtime, runtime.ts)!,
+      sourceIdentity: option.installedArtifactId ?? 'preview-absent', sha256: '0'.repeat(64),
+      size: action === 'uninstall' ? 0 : 8192, manual,
+      ...(option.name === 'imagick' ? { runtimeFileCount: 169, rootFileCount: 27, bundleSha256: '0'.repeat(64) } : {}),
+    };
   }
 
   function previewIniTemplate(executable: string, runtime: RuntimeRecord, project: boolean) {
@@ -611,7 +704,23 @@ export function createMockRuntimeService(
       const replacedRuntimeId = action === 'enable' && currentId !== runtimeId ? currentId ?? null : null;
       if (action === 'disable' && previousDefaultId === runtimeId) defaultId = null;
       if (action === 'set-default' || (action === 'enable' && (!snapshot.pathLease.enabled || (replacedRuntimeId && replacedRuntimeId === previousDefaultId)))) defaultId = runtimeId;
-      const phpCommands = { command, replacedRuntimeId, previousDefaultId, defaultId };
+      const bindings = { ...snapshot.pathLease.phpCommands };
+      if (action === 'enable') {
+        bindings[command] = runtimeId;
+        if (supportsBundledComposer(runtime.version)) bindings[command.replace('php', 'composer')] = runtimeId;
+        else delete bindings[command.replace('php', 'composer')];
+      }
+      if (action === 'disable') {
+        for (const name of Object.keys(bindings)) if (bindings[name] === runtimeId) delete bindings[name];
+      }
+      if (action !== 'disable') {
+        if (defaultId) bindings.php = defaultId;
+        else delete bindings.php;
+        const defaultRuntime = snapshot.runtimes.find(({ id }) => id === defaultId);
+        if (defaultRuntime && supportsBundledComposer(defaultRuntime.version)) bindings.composer = defaultRuntime.id;
+        else delete bindings.composer;
+      }
+      const phpCommands = { command, replacedRuntimeId, previousDefaultId, defaultId, bindings };
       const planId = `plan-${crypto.randomUUID()}`;
       plans.set(planId, { action, runtime, phpCommands });
       return { planId, phpCommands };
@@ -621,12 +730,7 @@ export function createMockRuntimeService(
       const plan = plans.get(planId);
       if (!plan) throw new Error('PLAN_REQUIRED');
       plans.delete(planId);
-      const { action, runtime: target, phpCommands: { command, replacedRuntimeId, defaultId } } = plan;
-      const phpCommands = { ...snapshot.pathLease.phpCommands };
-      if (action === 'enable') phpCommands[command] = target.id;
-      if (action === 'disable') delete phpCommands[command];
-      if (defaultId) phpCommands.php = defaultId;
-      else delete phpCommands.php;
+      const { action, runtime: target, phpCommands: { command, replacedRuntimeId, defaultId, bindings: phpCommands = {} } } = plan;
       const actionLabel = { enable: '启用', disable: '禁用', 'set-default': '设为默认 php' }[action];
       snapshot = {
         ...snapshot,
@@ -680,7 +784,7 @@ export function createMockRuntimeService(
         if (nextRuntimeId) bindings[name] = nextRuntimeId;
         else delete bindings[name];
       }
-      const command = commands.find((name) => name !== 'php');
+      const command = commands.find((name) => /^php\d\d$/.test(name));
       const defaultId = previousDefaultId === runtimeId ? nextRuntimeId : previousDefaultId;
       const phpCommands = command ? { command, previousDefaultId, defaultId, bindings } : undefined;
       const plan: PhpFilePlan = {
@@ -744,6 +848,9 @@ export function createMockRuntimeService(
         const content = iniFiles.get(path);
         if (next && content !== undefined) iniFiles.set(phpIniPath(next.path), content);
         iniFiles.delete(path);
+        const inventory = installedExtensions.get(phpFiles.sourceIdentity);
+        if (next && inventory) installedExtensions.set(next.path, inventory);
+        installedExtensions.delete(phpFiles.sourceIdentity);
       }
       if (phpCommands?.bindings) {
         snapshot.pathLease = {
@@ -813,9 +920,21 @@ export function createMockRuntimeService(
       const [major, minor] = source.version.split('.');
       const command = `php${major}${minor}`;
       const defaultId = previousDefaultId === runtimeId ? target.id : previousDefaultId;
+      const bindings = Object.fromEntries(Object.entries(pathLease.phpCommands ?? {})
+        .map(([name, id]) => [name, id === runtimeId ? target.id : id]));
+      if (source.activation === 'active') {
+        bindings[command] = target.id;
+        if (supportsBundledComposer(target.version)) bindings[command.replace('php', 'composer')] = target.id;
+        else delete bindings[command.replace('php', 'composer')];
+        if (defaultId === target.id) {
+          bindings.php = target.id;
+          if (supportsBundledComposer(target.version)) bindings.composer = target.id;
+          else delete bindings.composer;
+        }
+      }
       const phpCommands = source.activation === 'active' ? {
         command, replacedRuntimeId: runtimeId, previousDefaultId, defaultId,
-        bindings: { ...pathLease.phpCommands, [command]: target.id, ...(defaultId ? { php: defaultId } : {}) },
+        bindings,
       } : undefined;
       const configRuntimeId = targetExists ? target.id : source.id;
       const config = await this.readPhpIni(configRuntimeId);
@@ -824,7 +943,24 @@ export function createMockRuntimeService(
       }
       const configPath = config.path ?? config.legacy?.path ?? null;
       const configContent = config.path ? config.content : config.legacy?.content;
-      const extensions = getPhpIniExtensions(configContent ?? '', config.extensions, config.extensionDir).filter(({ active }) => active > 0);
+      const extensions = getPhpIniExtensions(configContent ?? '', config.extensions, config.extensionDir,
+        privateExtensionDlls(targetExists ? target.path! : source.path!)).filter(({ active }) => active > 0);
+      const extensionInventory = installedExtensions.get(targetExists ? target.path! : source.path!);
+      const external = extensions.filter(({ customPath, fileName }) => customPath || !fileName);
+      const names = new Set([...Object.keys(extensionInventory ?? {}), ...external.map(({ name }) => name)]);
+      const extensionMigrations: PhpExtensionMigration[] = [...names].sort().map((name) => {
+        const enabled = extensions.some((extension) => extension.name === name);
+        const version = extensionInventory?.[name];
+        const blocked = external.some((extension) => extension.name === name);
+        return {
+          dllName: extensionFileName(name), artifactId: version ? previewExtensionId(name, version, build) : null, enabled,
+          action: blocked ? 'block' : targetExists ? 'reuse-target' : 'migrate',
+          reason: blocked ? '请先处理 php.ini 引用的外部或未知扩展。'
+            : targetExists ? '沿用目标安装的扩展。' : name === 'imagick'
+              ? '按匹配的模拟签名包重装：27 个核心 DLL 放在目标 php.exe 同目录，143 个文件（含主 DLL、格式模块及许可证）放在 ext\\menv-imagick；任何同名文件冲突均中止，保留启用状态和外部原件，用户级 PATH 保持不变。'
+              : '按匹配的模拟清单安装扩展并保留启用状态。',
+        };
+      });
       const planId = 'upgrade-plan-' + crypto.randomUUID();
       const plan: PhpUpgradePlan = {
         planId,
@@ -832,26 +968,48 @@ export function createMockRuntimeService(
           artifactId, sourceVersion: source.version, targetVersion: target.version, targetExecutable: target.path!, targetExists,
           configSource: configPath, configIdentity: config.sourceSha256 ?? config.legacy?.sha256 ?? 'no-configuration',
           extensions: extensions.map(({ name }) => name),
-          externalExtensions: extensions.filter(({ customPath, fileName }) => customPath || !fileName).map(({ name }) => name),
+          externalExtensions: external.map(({ name }) => name),
+          ...(extensionMigrations.length ? { extensionMigrations } : {}),
         },
         ...(phpCommands ? { phpCommands } : {}),
       };
-      upgradePlans.set(planId, { plan, source, target, pathLease, configPath: configPath ?? config.targetPath, configContent });
+      upgradePlans.set(planId, { plan, source, target, pathLease, configPath: configPath ?? config.targetPath, configContent, extensionInventory });
       return structuredClone(plan);
     },
 
     async applyPhpUpgrade(planId) {
       const planned = upgradePlans.get(planId);
       if (!planned) throw new Error('PLAN_REQUIRED');
-      const { plan: { phpUpgrade, phpCommands }, source, target, pathLease, configPath, configContent } = planned;
+      const { plan: { phpUpgrade, phpCommands }, source, target, pathLease, configPath, configContent, extensionInventory } = planned;
       const currentTarget = snapshot.runtimes.find((runtime) => runtime.id === target.id || runtime.path === target.path);
       if (!snapshot.runtimes.includes(source) || snapshot.pathLease !== pathLease
-        || currentTarget !== (phpUpgrade.targetExists ? target : undefined) || iniFiles.get(configPath) !== configContent) {
+        || currentTarget !== (phpUpgrade.targetExists ? target : undefined) || iniFiles.get(configPath) !== configContent
+        || installedExtensions.get(phpUpgrade.targetExists ? target.path! : source.path!) !== extensionInventory) {
         throw new Error('STATE_CHANGED');
       }
+      const blocked = phpUpgrade.extensionMigrations?.find(({ action }) => action === 'block');
+      if (blocked) throw webError(blocked.reason, 'INVALID_PATH');
 
       const next = { ...target, activation: source.activation, operation: 'succeeded' } as const;
-      if (!phpUpgrade.targetExists) iniFiles.set(phpIniPath(phpUpgrade.targetExecutable), configContent ?? defaultIni);
+      if (!phpUpgrade.targetExists) {
+        // shortcut: relocate literal preview ext paths, native handles full PHP ini path semantics.
+        let content = (configContent ?? defaultIni).replace(/^[ \t]*(?:extension_dir|(?:zend_)?extension)[ \t]*=.*$/gim,
+          (line) => line.replace(phpDirectory(source.path!) + '\\ext', phpDirectory(phpUpgrade.targetExecutable) + '\\ext'));
+        const migrated = (phpUpgrade.extensionMigrations ?? []).filter(({ action }) => action === 'migrate');
+        if (migrated.some(({ dllName }) => dllName === 'php_imagick.dll')) {
+          const directory = phpDirectory(phpUpgrade.targetExecutable) + '\\ext';
+          const dllPath = directory + '\\menv-imagick\\php_imagick.dll';
+          const imagick = getPhpIniExtensions(content, [], directory, [dllPath]).find(({ name }) => name === 'imagick');
+          if (imagick?.active && !imagick.customPath) {
+            content = togglePhpIniExtension(togglePhpIniExtension(content, imagick, directory, false), imagick, directory, true);
+          }
+        }
+        iniFiles.set(phpIniPath(phpUpgrade.targetExecutable), content);
+        if (migrated.length && extensionInventory) {
+          installedExtensions.set(phpUpgrade.targetExecutable, Object.fromEntries(Object.entries(extensionInventory)
+            .filter(([name]) => migrated.some(({ dllName }) => dllName === extensionFileName(name)))));
+        }
+      }
       snapshot.runtimes = snapshot.runtimes
         .map((candidate) => candidate.id === source.id ? { ...source, activation: 'disabled' } : candidate.id === target.id ? next : candidate);
       if (!phpUpgrade.targetExists) snapshot.runtimes.push(next);
@@ -955,7 +1113,7 @@ export function createMockRuntimeService(
       if (detected && detected.source !== 'detected-unmanaged') throw new Error('RUNTIME_ALREADY_REGISTERED');
       const planId = `register-plan-${crypto.randomUUID()}`;
       const version = path.match(/(?:^|\\)php-?(\d+\.\d+\.\d+)\\php\.exe$/i)?.[1];
-      const ts = detected?.ts ?? (version ? 'nts' : undefined);
+      const ts = detected?.ts ?? (version ? /(?:^|[-\\/])ts(?:[\\/]|$)/i.test(path) ? 'ts' : 'nts' : undefined);
       const runtime: RuntimeRecord = {
         id: detected?.id ?? `php-manual-${crypto.randomUUID()}`,
         family: 'php',
@@ -1106,10 +1264,51 @@ export function createMockRuntimeService(
         sourceSha256: stored === undefined ? null : await iniSha256(stored),
         targetPath,
         extensionDir: phpDirectory(versionPath) + '\\ext',
-        extensions: ['php_mbstring.dll', 'php_opcache.dll'],
+        extensions: extensionFiles(executable),
         ...(project ? { project: { ...project } } : { legacy: legacy && { ...legacy, sha256: await iniSha256(legacy.content) } }),
         template: template && { ...template, sha256: await iniSha256(template.content) },
       };
+    },
+
+    async listPhpExtensions(runtimeId, checkLoaded, project) {
+      const { runtime, executable } = iniRuntime(runtimeId);
+      const path = project ? projectIniTarget(project) : null;
+      const projectContent = path && projectIniFiles.get(phpSitePathKey(path));
+      const config = path
+        ? typeof projectContent === 'string' ? { path, content: projectContent } : null
+        : effectiveVersionIni(executable, runtime.source === 'managed');
+      if (checkLoaded && !config) throw webError('当前配置还未创建，请先保存 php.ini 再检查加载状态。', 'INVALID_PATH');
+      const checked = checkLoaded && config ? extensionModules(runtime, executable, config.content) : null;
+      return {
+        builtIn: builtInExtensions(runtime), bundled: [...bundledExtensions],
+        loaded: checked?.loaded ?? null, iniPath: config ? config.path : null,
+        hadStartupDiagnostics: checked?.hadStartupDiagnostics ?? false,
+        options: extensionOptions(runtime, executable),
+        warnings: [],
+      };
+    },
+
+    async planPhpExtension(runtimeId, action, artifactId, externalConfirmed) {
+      const plan = { planId: crypto.randomUUID(), phpExtension: bindExtension(runtimeId, action, artifactId, externalConfirmed) };
+      extensionPlans.set(plan.planId, { plan, runtimeId });
+      return structuredClone(plan);
+    },
+
+    async applyPhpExtension(planId) {
+      const pending = extensionPlans.get(planId);
+      if (!pending) throw new Error('PLAN_REQUIRED');
+      const { runtimeId, plan: { phpExtension } } = pending;
+      const { action, artifactId, manual, name, version } = phpExtension;
+      const current = bindExtension(runtimeId, action, artifactId, manual);
+      if (current.dllPath !== phpExtension.dllPath || current.sourceIdentity !== phpExtension.sourceIdentity || current.manual !== manual) {
+        throw webError('PHP 扩展计划已变更，请重新生成计划。', 'STATE_CHANGED');
+      }
+      const { executable } = iniRuntime(runtimeId);
+      const inventory = { ...installedExtensions.get(executable) };
+      if (action === 'uninstall') delete inventory[name];
+      else inventory[name] = version;
+      installedExtensions.set(executable, inventory);
+      extensionPlans.delete(planId);
     },
 
     async openPhpIniDirectory(runtimeId) {
@@ -1127,6 +1326,31 @@ export function createMockRuntimeService(
 
     async inspectPhpSiteProject(input) {
       return inspectPhpSiteProject(input);
+    },
+
+    async checkPhpSiteExtensions(input) {
+      const site = inspectPhpSiteProject(input);
+      const iniPath = input.iniMode === 'version' ? site.versionIniPath : input.iniPath;
+      const { runtime, executable } = input.runtimeId ? iniRuntime(input.runtimeId) : { runtime: null, executable: null };
+      const content = iniPath && (projectIniFiles.get(phpSitePathKey(iniPath)) ?? iniFiles.get(iniPath));
+      const checked = runtime && executable && !site.iniProblem ? extensionModules(runtime, executable, content || '') : null;
+      const warnings = site.iniProblem ? [site.iniProblem] : [];
+      if (checked?.hadStartupDiagnostics) warnings.push('模拟 PHP 启动检测发现扩展配置问题。');
+      // shortcut: preview Laravel fixtures use fixed Composer requirements, native inspection reads project metadata.
+      const rows = site.framework === 'laravel' ? [
+        ...['ctype', 'curl', 'dom', 'fileinfo', 'filter', 'hash', 'mbstring', 'openssl', 'pcre', 'pdo', 'session', 'tokenizer', 'xml']
+          .map((extension) => ({ extension, constraint: '*', source: 'Laravel 12/13 官方基础要求', devOnly: false })),
+        { extension: 'filter', constraint: '*', source: 'composer.json require', devOnly: false },
+        { extension: 'redis', constraint: '>=6.2', source: 'composer.lock example/cache', devOnly: false },
+        { extension: 'xdebug', constraint: '*', source: 'composer.json require-dev', devOnly: true },
+      ] : [];
+      const requirements = rows.map((row): PhpSiteExtensionRequirement => {
+        const installedVersion = checked?.loaded[row.extension] ?? null;
+        const status = !checked ? 'needsReview' : !installedVersion ? 'missing'
+          : row.constraint !== '*' && comparePhpVersions(installedVersion, row.constraint.slice(2)) < 0 ? 'versionMismatch' : 'satisfied';
+        return { ...row, installedVersion, status };
+      });
+      return { iniPath, requirements, warnings };
     },
 
     async listPhpSites() {

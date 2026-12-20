@@ -215,7 +215,7 @@
       "anyOf": [{ "$ref": "#/$defs/siteIniPath" }, { "type": "null" }]
     },
     {
-      "title": "inspect_php_site_project arguments",
+      "title": "inspect_php_site_project and check_php_site_extensions arguments",
       "type": "object",
       "additionalProperties": false,
       "required": ["input"],

@@ -12,15 +12,16 @@ foreach ($installer in @($previous, $current)) {
         throw "Installer does not exist: $installer"
     }
 }
+$composerPin = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../catalog/manifests/composer-official.json') | ConvertFrom-Json
 
 $installRoot = Join-Path $env:TEMP ('cxszn-menv-upgrade-smoke-' + [guid]::NewGuid().ToString('N'))
 $currentExecutable = Join-Path $installRoot 'bin\cxszn-menv.exe'
 $uninstaller = Join-Path $installRoot 'uninstall.exe'
 $installedFiles = @(
-    'MEnv.exe', 'bin\cxszn-menv.exe', 'uninstall.exe',
+    'MEnv.exe', 'bin\cxszn-menv.exe', 'bin\composer.phar', 'uninstall.exe',
     'docs\README.zh-CN.md', 'docs\windows-preview.zh-CN.md', 'docs\THIRD-PARTY-NOTICES.md'
 )
-$legacyFiles = @('cxszn-menv.exe', 'README.zh-CN.md', 'windows-preview.zh-CN.md', 'THIRD-PARTY-NOTICES.md')
+$legacyFiles = @('cxszn-menv.exe', 'composer.phar', 'README.zh-CN.md', 'windows-preview.zh-CN.md', 'THIRD-PARTY-NOTICES.md')
 $userFiles = @('env\php\fixture\keep.txt', 'keep-user.txt', 'bin\keep-user.txt', 'docs\keep-user.txt')
 $userContents = 'installer-upgrade-smoke fixture'
 $previousLocalAppData = $env:LOCALAPPDATA
@@ -62,6 +63,10 @@ try {
                 if (Test-Path -LiteralPath (Join-Path $installRoot $file)) {
                     throw "The current installer left $file in the install root."
                 }
+            }
+            $composer = Get-Item -LiteralPath (Join-Path $installRoot 'bin\composer.phar')
+            if ($composer.Length -ne $composerPin.size_bytes -or (Get-FileHash -LiteralPath $composer.FullName).Hash -ine $composerPin.sha256) {
+                throw "The upgraded Composer PHAR does not match the pinned version $($composerPin.version)."
             }
             Assert-UserFiles 'The current installer'
         }

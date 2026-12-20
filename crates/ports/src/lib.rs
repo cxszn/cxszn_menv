@@ -4,8 +4,8 @@
 //! free from Tauri and Windows types lets CLI, MCP, and desktop share behavior.
 
 use cxszn_menv_domain::{
-    EnvironmentSnapshot, PhpFileChange, PhpIniProject, PhpUpgradeBinding, RuntimeFamily, RuntimeId,
-    RuntimeRecord,
+    EnvironmentSnapshot, PhpExtensionAction, PhpExtensionBinding, PhpFileChange, PhpIniProject,
+    PhpSite, PhpUpgradeBinding, RuntimeFamily, RuntimeId, RuntimeRecord,
 };
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -115,6 +115,29 @@ pub trait PhpIniStore: PhpIniBackupStore {
         plan_id: &str,
         expected: Option<&[u8]>,
         content: &[u8],
+    ) -> Result<(), PortError>;
+}
+
+/// Resolve signed artifacts and owned files locally. Recheck the binding before publication,
+/// call commit only after verification, and restore the prior files if commit fails.
+pub trait PhpExtensionStore: Send + Sync {
+    fn has_install_journal(&self, _runtime: &RuntimeRecord) -> Result<bool, PortError> {
+        Ok(false)
+    }
+    fn inspect(
+        &self,
+        runtime: &RuntimeRecord,
+        sites: &[PhpSite],
+        action: PhpExtensionAction,
+        artifact_id: &str,
+    ) -> Result<PhpExtensionBinding, PortError>;
+    fn apply(
+        &self,
+        runtime: &RuntimeRecord,
+        sites: &[PhpSite],
+        binding: &PhpExtensionBinding,
+        plan_id: &str,
+        commit: &mut dyn FnMut() -> Result<(), PortError>,
     ) -> Result<(), PortError>;
 }
 

@@ -86,7 +86,7 @@ pub fn retired_install_directory(
     Ok(Some(sibling(source, plan, "retired")))
 }
 
-fn move_new(from: &Path, to: &Path) -> Result<(), PortError> {
+pub(crate) fn move_new(from: &Path, to: &Path) -> Result<(), PortError> {
     ensure_no_reparse(from, false)?;
     ensure_no_reparse(to, true)?;
     // Neither publication nor rollback may overwrite a file created by another process.
@@ -112,7 +112,7 @@ pub(crate) enum Access {
     Exclusive,
 }
 
-fn open_entry(path: &Path, access: Access) -> Result<(File, String), PortError> {
+pub(crate) fn open_entry(path: &Path, access: Access) -> Result<(File, String), PortError> {
     local_path(path)?;
     let mut options = OpenOptions::new();
     match access {

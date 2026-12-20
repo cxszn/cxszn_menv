@@ -38,6 +38,13 @@ pub(super) struct Launch {
     pub router: Option<PathBuf>,
 }
 
+pub(super) struct ExtensionSelection<'a> {
+    pub runtime: &'a RuntimeRecord,
+    pub root: PathBuf,
+    pub laravel: bool,
+    pub ini: Option<PathBuf>,
+}
+
 fn invalid(reason: &str) -> PortError {
     PortError::InvalidPath(reason.into())
 }
@@ -261,6 +268,44 @@ impl Context<'_> {
             port_problem,
         })
     }
+
+    pub(super) fn extension_selection(
+        &self,
+        input: &InspectionInput,
+    ) -> Result<ExtensionSelection<'_>, PortError> {
+        let runtime = self
+            .snapshot
+            .runtimes
+            .iter()
+            .find(|r| {
+                r.family == RuntimeFamily::Php && input.runtime_id.as_deref() == Some(r.id.as_str())
+            })
+            .ok_or(PortError::PhpSiteBindingUnavailable)?;
+        let report = self.report(
+            Path::new(&input.project_root),
+            input.run_directory.as_deref(),
+            runtime.version.as_deref(),
+            &input.server_mode,
+        )?;
+        let version = (input.ini_mode == "version")
+            .then(|| version_config(self.data, runtime))
+            .transpose()?;
+        // An unsaved change to a site's public directory does not make the old one private.
+        let ini = self.ini(
+            &input.ini_mode,
+            input.ini_path.as_deref(),
+            version.as_deref(),
+            Path::new(&report.docroot),
+            None,
+            false,
+        )?;
+        Ok(ExtensionSelection {
+            runtime,
+            root: report.project_root.into(),
+            laravel: report.framework == "laravel",
+            ini,
+        })
+    }
 }
 
 pub(super) fn message(error: PortError) -> String {
@@ -481,6 +526,7 @@ fn inspection_separates_unsafe_input_from_missing_launch_dependencies() {
     let project_ini = base.join(".cxszn_menv/php.ini");
     input.ini_path = Some(project_ini.to_string_lossy().into_owned());
     let missing = serde_json::to_value(ctx.inspect(&input).unwrap()).unwrap();
+    assert!(ctx.extension_selection(&input).is_err());
     assert_eq!(missing["canCreateProjectIni"], true);
     assert!(missing["iniProblem"].is_string());
     assert!(!project_ini.parent().unwrap().exists());
@@ -506,6 +552,15 @@ fn inspection_separates_unsafe_input_from_missing_launch_dependencies() {
     };
     input.exclude_site_id = Some("existing-site".into());
     assert!(!editing.inspect(&input).unwrap().can_create_project_ini);
+    fs::create_dir_all(project_ini.parent().unwrap()).unwrap();
+    fs::write(&project_ini, "memory_limit=128M").unwrap();
+    assert!(editing.extension_selection(&input).is_err());
+    let selection = ctx.extension_selection(&input).unwrap();
+    assert!(selection.laravel);
+    assert_eq!(selection.ini.as_deref(), Some(project_ini.as_path()));
+    assert_eq!(selection.root, base);
+    fs::remove_file(&project_ini).unwrap();
+    fs::remove_dir(project_ini.parent().unwrap()).unwrap();
     input.exclude_site_id = None;
     input.ini_path = Some(base.join("unrelated.ini").to_string_lossy().into_owned());
     assert!(!ctx.inspect(&input).unwrap().can_create_project_ini);

@@ -2,8 +2,9 @@ import { createSSRApp, effectScope, ref, type EffectScope } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PhpServerDialog from '../components/PhpServerDialog.vue';
+import PhpSiteExtensionResults from '../components/PhpSiteExtensionResults.vue';
 import type { PhpSite, PhpSiteInspection, PhpSiteInspectionInput, RuntimeRecord } from '../types/runtime';
-import { useSiteProjectEditor } from './siteEditor';
+import { groupSiteExtensionRequirements, useSiteExtensionCheck, useSiteProjectEditor } from './siteEditor';
 
 const root = 'D:\\Projects\\shop';
 const context = { runtimeId: 'php-current', port: 8000, excludeSiteId: null };
@@ -242,6 +243,7 @@ describe('PHP website configuration form', () => {
   const render = (existing: PhpSite | null, duplicateOf: PhpSite | null = null) => renderToString(createSSRApp(PhpServerDialog, {
     runtimes: [runtime], defaultId: runtime.id, sites: [], servers: [], site: existing, duplicateOf,
     chooseDocroot: async () => null, suggestPort: async () => 8000, inspectProject: async (input: PhpSiteInspectionInput) => result(input),
+    checkExtensions: async () => ({ iniPath: null, requirements: [], warnings: [] }),
     chooseIni: async () => null, openIniDirectory: async () => {}, busy: false, preview: false, error: null, describeError: String,
   }));
 
@@ -265,5 +267,106 @@ describe('PHP website configuration form', () => {
     expect(duplicate).toMatch(/<option value="version"[^>]* selected>PHP 版本配置<\/option>/);
     expect(duplicate).toContain('另开端口');
     expect(duplicate).toContain('D:\\PHP\\php.ini');
+  });
+
+  it('explains the manual PHP probe and the separate handling of arbitrary ini files', async () => {
+    const html = await render({
+      ...site, project: {
+        projectRoot: root, runDirectory: 'public', framework: 'laravel', serverMode: 'auto',
+        iniMode: 'custom', iniPath: 'D:\\Private\\shared.ini',
+      },
+    });
+    expect(html).toContain('手动检查扩展需求');
+    expect(html).toContain('会加载所选 php.ini 及其配置的扩展');
+    expect(html).toContain('不执行项目脚本');
+    expect(html).toContain('自选配置 · 只读');
+    expect(html).not.toContain('去扩展管理');
+  });
+});
+
+describe('manual website extension check', () => {
+  const input: PhpSiteInspectionInput = {
+    ...context, port: null, projectRoot: root, runDirectory: 'public', serverMode: 'auto', iniMode: 'version', iniPath: null,
+  };
+  const result = { iniPath: 'D:\\PHP\\php.ini', requirements: [], warnings: [] };
+
+  it('uses the current draft on demand and drops results after the PHP configuration changes', async () => {
+    const draft = ref<PhpSiteInspectionInput>(input);
+    const revision = ref(0);
+    const check = vi.fn(async (_input: PhpSiteInspectionInput) => result);
+    const editor = scope.run(() => useSiteExtensionCheck(() => draft.value, () => revision.value, check, String))!;
+
+    draft.value = { ...input, iniMode: 'custom', iniPath: 'D:\\Private\\shop.ini' };
+    expect(check).not.toHaveBeenCalled();
+    await editor.run();
+    expect(check).toHaveBeenCalledWith(draft.value);
+    expect(editor.state.value).toEqual({ phase: 'ready', report: result });
+    revision.value++;
+    expect(editor.state.value).toEqual({ phase: 'stale' });
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards stale and cancelled responses, and reports retry failures', async () => {
+    const draft = ref<PhpSiteInspectionInput>(input);
+    const check = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }))
+      .mockRejectedValueOnce(new Error('php.ini 无法加载'));
+    let complete!: (value: typeof result) => void;
+    const editor = scope.run(() => useSiteExtensionCheck(() => draft.value, () => 0, check, String))!;
+
+    const first = editor.run();
+    draft.value = { ...input, runDirectory: 'web' };
+    complete(result);
+    await first;
+    expect(editor.state.value).toEqual({ phase: 'stale' });
+
+    const second = editor.run();
+    editor.cancel();
+    complete(result);
+    await second;
+    expect(editor.state.value).toEqual({ phase: 'cancelled' });
+    await editor.run();
+    expect(editor.state.value).toEqual({ phase: 'error', message: 'Error: php.ini 无法加载' });
+  });
+
+  it('groups duplicate modules without losing distinct production and development constraints', () => {
+    const production = {
+      extension: 'redis', constraint: '^6.0', source: 'composer.json · require',
+      devOnly: false, installedVersion: '5.3.0', status: 'versionMismatch',
+    } as const;
+    const development = {
+      ...production, extension: 'ext-Redis', source: 'composer.lock · packages-dev · sample/testing',
+      devOnly: true, constraint: 'dev-main', status: 'needsReview',
+    } as const;
+    const curl = { ...production, extension: 'curl', constraint: '*', status: 'satisfied' } as const;
+    const missing = { ...production, extension: 'intl', installedVersion: null, status: 'missing' } as const;
+    const requirements = [curl, production, development, production, missing];
+
+    expect(groupSiteExtensionRequirements(requirements, true)).toEqual([
+      { extension: 'intl', status: 'missing', declarations: [missing] },
+      { extension: 'redis', status: 'versionMismatch', declarations: [production, development] },
+      { extension: 'curl', status: 'satisfied', declarations: [curl] },
+    ]);
+    expect(groupSiteExtensionRequirements(requirements, false)[1]?.declarations).toEqual([production]);
+  });
+
+  it.each([true, false])('offers a per-extension shortcut only for an editable configuration (%s)', async (canManage) => {
+    const html = await renderToString(createSSRApp(PhpSiteExtensionResults, {
+      canManage,
+      report: {
+        iniPath: 'D:\\Private\\shop.ini', warnings: ['composer.lock 不可读取。'],
+        requirements: [
+          { extension: 'redis', constraint: '^6.0', source: 'composer.json', devOnly: false, installedVersion: null, status: 'missing' },
+          { extension: 'redis', constraint: '^6.2', source: '开发依赖样例', devOnly: true, installedVersion: null, status: 'missing' },
+        ],
+      },
+    }));
+    expect(html).toContain('1 项扩展');
+    expect(html).toContain('包含开发依赖');
+    expect(html).toContain('^6.0');
+    expect(html).toContain('^6.2');
+    expect(html).toContain('composer.lock 不可读取。');
+    expect(html.includes('aria-label="去扩展管理处理 ext-redis"')).toBe(canManage);
   });
 });

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { phpSiteName, phpSitePathKey } from '../services/phpSiteFields';
-import type { PhpServerState } from '../services/phpServer';
-import { useSiteProjectEditor } from '../services/siteEditor';
+import { savedPhpSitesForRuntime, type PhpServerState } from '../services/phpServer';
+import { useSiteExtensionCheck, useSiteProjectEditor } from '../services/siteEditor';
 import { availablePhpInstallations, phpInstallationLabel } from '../services/siteManagement';
 import { frameworkLabels, isBlockedWebPort, phpVersionIniIsLegacy, type PhpVersionIni } from '../services/siteProject';
-import type { PhpIniProject, PhpSite, PhpSiteDraft, PhpSiteInspection, PhpSiteInspectionInput, RuntimeRecord } from '../types/runtime';
+import type {
+  PhpIniProject, PhpSite, PhpSiteDraft, PhpSiteExtensionReport, PhpSiteInspection, PhpSiteInspectionInput, RuntimeRecord,
+} from '../types/runtime';
+import PhpSiteExtensionResults from './PhpSiteExtensionResults.vue';
 
 const props = defineProps<{
   runtimes: RuntimeRecord[];
@@ -16,9 +19,11 @@ const props = defineProps<{
   duplicateOf?: PhpSite | null | undefined;
   chooseDocroot: () => Promise<string | null>;
   inspectProject: (input: PhpSiteInspectionInput) => Promise<PhpSiteInspection>;
+  checkExtensions: (input: PhpSiteInspectionInput) => Promise<PhpSiteExtensionReport>;
   chooseIni: () => Promise<string | null>;
   openIniDirectory: (runtimeId: string) => Promise<void>;
   configRevision?: number | undefined;
+  changedIniServerIds?: Set<string> | undefined;
   suggestPort: (excludeSiteId?: string) => Promise<number>;
   busy: boolean;
   preview: boolean;
@@ -32,12 +37,14 @@ const emit = defineEmits<{
   open: [serverId: string];
   configure: [runtime: RuntimeRecord, event: MouseEvent];
   configureProject: [runtime: RuntimeRecord, event: MouseEvent, project: PhpIniProject];
+  manageExtension: [runtime: RuntimeRecord, event: MouseEvent, project: PhpIniProject | null, name: string];
 }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const rootInput = ref<HTMLInputElement | null>(null);
 const chooseFolderButton = ref<HTMLButtonElement | null>(null);
 const iniInput = ref<HTMLInputElement | null>(null);
 const projectIniButton = ref<HTMLButtonElement | null>(null);
+const extensionCheckButton = ref<HTMLButtonElement | null>(null);
 const phpInput = ref<HTMLSelectElement | null>(null);
 const portInput = ref<HTMLInputElement | null>(null);
 const nameInput = ref<HTMLInputElement | null>(null);
@@ -46,6 +53,7 @@ const launchButton = ref<HTMLButtonElement | null>(null);
 const keepButton = ref<HTMLButtonElement | null>(null);
 let lastAction: 'save' | 'start' | 'restart' = 'save';
 let restoreProjectIniFocus = false;
+let restoreExtensionCheckFocus = false;
 const runtimes = computed(() => availablePhpInstallations(props.runtimes));
 const seed = props.site ?? props.duplicateOf;
 const initialRuntime = seed
@@ -75,7 +83,7 @@ const portNumber = computed(() => validPort.value && typeof port.value === 'numb
 const browserBlocked = computed(() => portNumber.value !== null && isBlockedWebPort(portNumber.value));
 const {
   projectRoot, runDirectory, serverMode, iniMode, iniPath, suggestedIniPath, useSuggestedIni, projectIniSelected, projectIniAction,
-  report, directories, detectedDirectory, inspectPending, inspectError, saveBlocked, startBlocked, refresh,
+  report, directories, detectedDirectory, inspectPending, inspectError, saveBlocked, startBlocked, input, refresh,
 } = useSiteProjectEditor(seed ?? null, () => ({
   runtimeId: runtime.value?.id ?? null, port: portNumber.value, excludeSiteId: props.site?.id ?? null,
 }), props.inspectProject, props.describeError, Boolean(props.site));
@@ -114,6 +122,33 @@ const controlsLocked = computed(() => props.busy || choosing.value || choosingIn
 const cannotSave = computed(() => controlsLocked.value || !runtime.value || !validPort.value
   || blockedByDuplicate.value || portConflict.value || browserBlocked.value || saveBlocked.value);
 const cannotLaunch = computed(() => cannotSave.value || startBlocked.value);
+const extensionInput = computed(() => {
+  const selection = input.value;
+  const directory = selection.runDirectory ?? detectedDirectory.value;
+  if (!selection.projectRoot || !selection.runtimeId || !directory || !iniMode.value
+    || (iniMode.value === 'custom' && !selection.iniPath)) return null;
+  return { ...selection, runDirectory: directory, port: null };
+});
+const { state: extensionCheck, run: runExtensionCheck, cancel: cancelExtensionCheck } = useSiteExtensionCheck(
+  () => extensionInput.value,
+  () => [props.configRevision, runtime.value?.path, runtime.value?.version, iniMode.value === 'version' ? versionIniPath.value : null],
+  props.checkExtensions, props.describeError,
+);
+const versionIniSiteCount = computed(() => runtime.value
+  ? savedPhpSitesForRuntime(props.sites, runtime.value).filter(({ project }) => project?.iniMode === 'version').length
+  : 0);
+const extensionRestartNeeded = computed(() => running.value
+  && (running.value.diagnostic || props.changedIniServerIds?.has(running.value.serverId)));
+const extensionManagementTarget = computed<PhpIniProject | null | undefined>(() => {
+  if (extensionCheck.value.phase !== 'ready' || !extensionCheck.value.report.iniPath) return;
+  const checkedIni = phpSitePathKey(extensionCheck.value.report.iniPath);
+  if (iniMode.value === 'version' && runtime.value?.path
+    && checkedIni === phpSitePathKey(runtime.value.path.replace(/php\.exe$/i, 'php.ini'))) return null;
+  if (iniMode.value === 'custom' && projectIniAction.value === 'edit' && report.value && checkedIni === phpSitePathKey(iniPath.value)) {
+    const { projectRoot, runDirectory } = report.value;
+    return { projectRoot, runDirectory };
+  }
+});
 
 onMounted(() => {
   dialog.value?.showModal();
@@ -133,6 +168,11 @@ watch(() => props.configRevision, async () => {
   const restoreFocus = restoreProjectIniFocus;
   restoreProjectIniFocus = false;
   const checking = refresh();
+  if (restoreExtensionCheckFocus) {
+    await nextTick();
+    extensionCheckButton.value?.focus();
+    if (document.activeElement === extensionCheckButton.value) restoreExtensionCheckFocus = false;
+  }
   if (!restoreFocus) return;
   await nextTick();
   const previousFocus = document.activeElement;
@@ -165,6 +205,24 @@ async function requestClose() {
   discardPending.value = true;
   await nextTick();
   keepButton.value?.focus();
+}
+
+async function stopWaitingForExtensions() {
+  cancelExtensionCheck();
+  await nextTick();
+  extensionCheckButton.value?.focus();
+}
+
+function handleEscape() {
+  if (extensionCheck.value.phase === 'pending') return stopWaitingForExtensions();
+  return requestClose();
+}
+
+function manageExtension(name: string, event: MouseEvent) {
+  const project = extensionManagementTarget.value;
+  if (controlsLocked.value || project === undefined || !runtime.value) return;
+  restoreExtensionCheckFocus = true;
+  emit('manageExtension', runtime.value, event, project, name);
 }
 
 async function keepEditing() {
@@ -310,7 +368,7 @@ function save(action: 'save' | 'start' | 'restart') {
 
 <template>
   <dialog ref="dialog" class="confirm-dialog runtime-confirm site-editor" aria-labelledby="site-editor-title"
-    aria-describedby="site-editor-scope" @cancel.prevent="requestClose">
+    aria-describedby="site-editor-scope" @cancel.prevent="handleEscape">
     <header class="site-editor-header">
       <h2 id="site-editor-title">{{ site ? '编辑网站' : duplicateOf ? '另开端口' : '新增网站' }}</h2>
       <p id="site-editor-scope" class="dialog-copy">仅监听 <code>127.0.0.1</code><template v-if="preview"> · 模拟预览</template></p>
@@ -460,6 +518,45 @@ function save(action: 'save' | 'start' | 'restart') {
           <p v-if="report?.iniProblem" class="inline-alert site-editor-wide" role="alert">
             {{ projectIniAction === 'create' ? '网站独立配置尚未创建。' : report.iniProblem }}
           </p>
+          <section class="site-extension-check site-editor-wide" aria-labelledby="site-extension-title"
+            @input.stop @change.stop @keydown.ctrl.enter.stop.prevent>
+            <div class="site-extension-header">
+              <h3 id="site-extension-title">Composer 扩展需求</h3>
+              <button ref="extensionCheckButton" class="button secondary compact-button" type="button"
+                aria-describedby="site-extension-scope" :disabled="controlsLocked || !extensionInput"
+                :aria-disabled="extensionCheck.phase === 'pending'" @click="runExtensionCheck">
+                {{ extensionCheck.phase === 'idle' ? '手动检查扩展需求' : extensionCheck.phase === 'pending' ? '正在检查…' : '重新检查扩展需求' }}
+              </button>
+              <button v-if="extensionCheck.phase === 'pending'" class="text-button" type="button" @click="stopWaitingForExtensions">取消等待</button>
+            </div>
+            <p id="site-extension-scope" class="dialog-copy">
+              检查会启动所选 PHP，会加载所选 php.ini 及其配置的扩展。仅读取 Composer 依赖声明，不执行项目脚本。请先确认 PHP 和配置来源可信。
+            </p>
+            <p v-if="!site || dirty" class="site-editor-warning">
+              未保存草稿 · 按当前表单检查，网站设置在保存后生效。
+            </p>
+            <p v-if="iniMode === 'version' && runtime" class="dialog-copy">
+              PHP {{ runtime.version }} 版本配置 · {{ versionIniSiteCount }} 个已保存网站共用此配置。
+            </p>
+            <p v-else-if="iniMode === 'custom' && projectIniSelected" class="dialog-copy">
+              网站独立配置 · 共用此文件的网站需重启才能读取修改。<template v-if="projectIniAction === 'create'">
+                请先从版本配置创建独立文件。
+              </template>
+            </p>
+            <p v-else-if="iniMode === 'custom' && iniPath" class="dialog-copy">
+              自选配置 · 只读。请用外部编辑器维护该文件，或选择项目内的独立配置后再使用扩展管理。
+            </p>
+            <p v-if="extensionRestartNeeded" class="site-editor-warning" role="status">
+              {{ running?.diagnostic ? '当前网站以诊断模式运行。下次正常启动时会加载保存的配置。' : '当前运行的网站仍使用旧配置，修改待重启。' }}
+            </p>
+            <p v-if="!extensionInput" class="dialog-copy">选择项目根目录、运行目录、PHP 安装和配置来源后可检查。</p>
+            <p v-if="extensionCheck.phase === 'stale'" class="site-editor-warning" role="status">检查条件已变更，请按当前表单重新检查。</p>
+            <p v-else-if="extensionCheck.phase === 'cancelled'" class="dialog-copy" role="status">已取消等待，可以重新检查。</p>
+            <p v-else-if="extensionCheck.phase === 'pending'" class="dialog-copy" role="status">正在读取依赖声明并探测扩展…</p>
+            <p v-else-if="extensionCheck.phase === 'error'" class="inline-alert" role="alert">{{ extensionCheck.message }}</p>
+            <PhpSiteExtensionResults v-else-if="extensionCheck.phase === 'ready'" :report="extensionCheck.report"
+              :can-manage="extensionManagementTarget !== undefined && !controlsLocked" @manage="manageExtension" />
+          </section>
           <div v-if="blockedByDuplicate" class="php-site-duplicate site-editor-wide" role="status">
             <p>{{ duplicate ? `「${duplicate.name}」已使用此 PHP 安装和网站目录（端口 ${duplicate.port}）。` : error?.message }}</p>
             <button v-if="duplicateServer" class="button secondary compact-button" type="button"

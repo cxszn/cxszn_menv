@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 mod confirmation;
 mod php_commands;
+mod php_extensions;
 mod php_files;
 mod php_sites;
 mod php_upgrade;
@@ -54,6 +55,7 @@ pub enum ChangeAction {
     SetDefault,
     SaveSite,
     RemoveSite,
+    ManagePhpExtension,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,8 @@ pub struct ChangePlan {
     pub php_upgrade: Option<cxszn_menv_domain::PhpUpgradeBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_site: Option<cxszn_menv_domain::PhpSiteChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_extension: Option<cxszn_menv_domain::PhpExtensionBinding>,
 }
 
 /// Host-issued confirmation material.  The opaque value is never logged or
@@ -570,6 +574,7 @@ where
             | ChangeAction::Migrate
             | ChangeAction::SaveSite
             | ChangeAction::RemoveSite
+            | ChangeAction::ManagePhpExtension
             | ChangeAction::Uninstall => return Err(ApplicationError::UnsupportedChangeAction),
         }
         let snapshot = self.store.load()?;
@@ -646,6 +651,7 @@ where
             php_files,
             php_upgrade: None,
             php_site: None,
+            php_extension: None,
         };
         plan.plan_hash = hash_plan(&plan)?;
         Ok(plan)
@@ -831,6 +837,7 @@ fn operation_action(action: &ChangeAction) -> Result<EnvironmentChangeAction, Ap
         ChangeAction::SaveIni => Ok(EnvironmentChangeAction::SaveIni),
         ChangeAction::SaveSite => Ok(EnvironmentChangeAction::SaveSite),
         ChangeAction::RemoveSite => Ok(EnvironmentChangeAction::RemoveSite),
+        ChangeAction::ManagePhpExtension => Ok(EnvironmentChangeAction::ManagePhpExtension),
         ChangeAction::SetDefault => Ok(EnvironmentChangeAction::SetDefault),
         ChangeAction::Upgrade => Ok(EnvironmentChangeAction::Upgrade),
         ChangeAction::Rollback => Ok(EnvironmentChangeAction::Rollback),
@@ -856,6 +863,10 @@ fn update_snapshot_after_change(
         .ok_or(ApplicationError::MissingRuntimeId)?;
 
     for runtime in &mut snapshot.runtimes {
+        // Older leases can have active runtimes without a published version command.
+        if request.action == ChangeAction::Disable && runtime.id != runtime_id {
+            continue;
+        }
         let desired = if request.action.is_php_command() && runtime.family == RuntimeFamily::Php {
             if snapshot
                 .path_lease
@@ -961,6 +972,8 @@ pub fn hash_plan(plan: &ChangePlan) -> Result<String, ApplicationError> {
         php_upgrade: &'a Option<cxszn_menv_domain::PhpUpgradeBinding>,
         #[serde(skip_serializing_if = "Option::is_none")]
         php_site: &'a Option<cxszn_menv_domain::PhpSiteChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        php_extension: &'a Option<cxszn_menv_domain::PhpExtensionBinding>,
     }
     let canonical = CanonicalPlan {
         plan_id: &plan.plan_id,
@@ -975,6 +988,7 @@ pub fn hash_plan(plan: &ChangePlan) -> Result<String, ApplicationError> {
         php_files: &plan.php_files,
         php_upgrade: &plan.php_upgrade,
         php_site: &plan.php_site,
+        php_extension: &plan.php_extension,
     };
     let bytes = serde_json::to_vec(&canonical)
         .map_err(|error| ApplicationError::Serialization(error.to_string()))?;
@@ -1005,6 +1019,7 @@ mod tests {
     use super::*;
     mod file_changes;
     mod local_ini;
+    mod php_extensions;
     mod php_sites;
     mod upgrades;
     use cxszn_menv_domain::{
@@ -1308,7 +1323,7 @@ mod tests {
         assert_eq!(runtime.health, Health::Healthy);
         assert!(persisted.path_lease.enabled);
         assert_eq!(persisted.path_lease.runtime_id, Some(runtime_id));
-        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["composer,composer83,php,php83"]);
     }
 
     struct FixturePhpProvider {
@@ -2043,6 +2058,16 @@ mod tests {
         );
         let both = change(ChangeAction::Enable, "8.5.11").unwrap();
         let overridden = change(ChangeAction::SetDefault, "8.5.11").unwrap();
+        for name in ["composer", "composer85"] {
+            assert_eq!(
+                overridden.path_lease.php_commands[name],
+                both.runtimes[1].id
+            );
+        }
+        assert_eq!(
+            overridden.path_lease.php_commands["composer83"],
+            both.runtimes[0].id
+        );
         assert_eq!(
             overridden.path_lease.php_commands["php"],
             both.runtimes[1].id
@@ -2062,6 +2087,14 @@ mod tests {
         assert_eq!(swapped.runtimes[0].activation, Activation::Disabled);
         assert_eq!(swapped.runtimes[1].activation, Activation::Active);
         assert_eq!(
+            swapped.path_lease.php_commands["composer"],
+            swapped.runtimes[2].id
+        );
+        assert_eq!(
+            swapped.path_lease.php_commands["composer83"],
+            swapped.runtimes[2].id
+        );
+        assert_eq!(
             swapped.path_lease.runtime_id,
             Some(swapped.runtimes[2].id.clone())
         );
@@ -2069,6 +2102,15 @@ mod tests {
         assert!(no_default.path_lease.enabled);
         assert_eq!(no_default.path_lease.runtime_id, None);
         assert!(!no_default.path_lease.php_commands.contains_key("php"));
+        assert!(!no_default.path_lease.php_commands.contains_key("composer"));
+        assert!(!no_default
+            .path_lease
+            .php_commands
+            .contains_key("composer83"));
+        assert_eq!(
+            no_default.path_lease.php_commands["composer85"],
+            both.runtimes[1].id
+        );
         let selected = change(ChangeAction::SetDefault, "8.5.11").unwrap();
         assert_eq!(
             selected.path_lease.php_commands["php"],
@@ -2076,6 +2118,134 @@ mod tests {
         );
         let empty = change(ChangeAction::Disable, "8.5.11").unwrap();
         assert!(!empty.path_lease.enabled);
+    }
+
+    #[test]
+    fn composer_bindings_follow_the_php_7_2_5_minimum() {
+        let mut snapshot = test_snapshot();
+        let original = snapshot.runtimes.remove(0);
+        for (index, version) in ["7.2.4", "7.2.5", "8.3.0"].into_iter().enumerate() {
+            let mut runtime = original.clone();
+            runtime.id = RuntimeId::new(version).unwrap();
+            runtime.version = Some(version.into());
+            runtime.activation = if index == 0 {
+                Activation::Active
+            } else {
+                Activation::Disabled
+            };
+            snapshot.runtimes.push(runtime);
+        }
+        let previous = snapshot.runtimes[0].id.clone();
+        snapshot.path_lease.runtime_id = Some(previous.clone());
+        for (index, command, expected) in [
+            (0, "php72", vec![("php", 0), ("php72", 0)]),
+            (
+                1,
+                "php72",
+                vec![("php", 1), ("php72", 1), ("composer", 1), ("composer72", 1)],
+            ),
+            (
+                2,
+                "php83",
+                vec![("php", 0), ("php72", 0), ("php83", 2), ("composer83", 2)],
+            ),
+        ] {
+            let plan = PhpCommandChange::preview(
+                &snapshot,
+                &ChangeRequest {
+                    action: ChangeAction::Enable,
+                    family: RuntimeFamily::Php,
+                    runtime_id: Some(snapshot.runtimes[index].id.clone()),
+                    target_runtime_id: None,
+                    actor: "user".into(),
+                    idempotency_key: "composer-minimum".into(),
+                },
+                &[],
+            )
+            .unwrap();
+            assert_eq!(plan.command, command);
+            assert_eq!(
+                plan.bindings,
+                expected
+                    .into_iter()
+                    .map(|(name, index)| { (name.into(), snapshot.runtimes[index].id.clone()) })
+                    .collect()
+            );
+        }
+    }
+
+    #[test]
+    fn old_php_leases_gain_composer_commands_only_after_confirmed_update() {
+        for has_version_command in [false, true] {
+            let mut snapshot = test_snapshot();
+            snapshot.runtimes[0].activation = Activation::Active;
+            let id = snapshot.runtimes[0].id.clone();
+            snapshot.path_lease.enabled = true;
+            snapshot.path_lease.runtime_id = Some(id.clone());
+            if has_version_command {
+                snapshot.path_lease.php_commands =
+                    BTreeMap::from([("php".into(), id.clone()), ("php83".into(), id.clone())]);
+            }
+            let snapshot = serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+            let orchestrator = Orchestrator::with_path_store(
+                TestEnvironmentStore {
+                    snapshot: Arc::new(Mutex::new(snapshot)),
+                },
+                TestPathStore {
+                    calls: Arc::default(),
+                },
+            );
+            let before = orchestrator.get_environment_state().unwrap();
+            let old_names = if has_version_command {
+                vec!["php", "php83"]
+            } else {
+                vec!["php"]
+            };
+            assert_eq!(
+                php_commands::targets(&before)
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>(),
+                old_names
+            );
+            let plan = orchestrator
+                .plan_change(ChangeRequest {
+                    action: ChangeAction::Enable,
+                    family: RuntimeFamily::Php,
+                    runtime_id: Some(id.clone()),
+                    target_runtime_id: None,
+                    actor: "user".into(),
+                    idempotency_key: "update-php-commands".into(),
+                })
+                .unwrap();
+            let bindings = &plan.php_commands.as_ref().unwrap().bindings;
+            assert_eq!(
+                bindings,
+                &BTreeMap::from([
+                    ("composer".into(), id.clone()),
+                    ("composer83".into(), id.clone()),
+                    ("php".into(), id.clone()),
+                    ("php83".into(), id),
+                ])
+            );
+            assert_eq!(
+                orchestrator.apply_change(&plan, None),
+                Err(ApplicationError::ConfirmationRequired)
+            );
+            assert_eq!(orchestrator.get_environment_state().unwrap(), before);
+            assert!(orchestrator.path_store.calls().is_empty());
+
+            let token = orchestrator.issue_confirmation_token(&plan).unwrap();
+            orchestrator.apply_change(&plan, Some(&token)).unwrap();
+            assert_eq!(
+                &orchestrator
+                    .get_environment_state()
+                    .unwrap()
+                    .path_lease
+                    .php_commands,
+                bindings
+            );
+        }
     }
 
     #[test]
@@ -2119,13 +2289,13 @@ mod tests {
                 .map(RuntimeId::as_str),
             Some("php-8.3-x64")
         );
-        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["composer,composer83,php,php83"]);
 
         let replay = orchestrator
             .apply_change(&plan, Some(&token))
             .expect("idempotent replay succeeds");
         assert_eq!(replay, receipt);
-        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["composer,composer83,php,php83"]);
     }
 
     #[test]
@@ -2325,7 +2495,7 @@ mod tests {
             Err(ApplicationError::IdempotencyConflict)
         );
         assert_eq!(orchestrator.get_environment_state().expect("after"), before);
-        assert_eq!(path_calls.calls(), vec!["php,php83".to_owned()]);
+        assert_eq!(path_calls.calls(), vec!["composer,composer83,php,php83"]);
     }
 
     #[test]

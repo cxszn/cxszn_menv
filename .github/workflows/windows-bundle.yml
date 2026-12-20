@@ -74,6 +74,9 @@ jobs:
           pnpm typecheck
           pnpm --dir apps/desktop build
 
+      - name: Prepare the pinned official Composer build input
+        run: node scripts/catalog/prepare-composer.mjs
+
       - name: Build the unsigned NSIS installer
         run: pnpm --dir apps/tauri exec tauri build --target x86_64-pc-windows-msvc --bundles nsis
 

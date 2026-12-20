@@ -57,6 +57,17 @@
   },
   "oneOf": [
     {
+      "title": "list_php_extensions arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId", "checkLoaded"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "checkLoaded": { "type": "boolean" },
+        "project": { "anyOf": [{ "$ref": "#/$defs/project" }, { "type": "null" }] }
+      }
+    },
+    {
       "title": "read_php_ini and open_php_ini_directory arguments (project only applies to read_php_ini)",
       "type": "object",
       "additionalProperties": false,

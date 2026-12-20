@@ -17,6 +17,7 @@ export interface PhpIniExtension {
   fileName: string | null;
   directive: ExtensionDirective;
   active: number;
+  dllPath?: string;
   customPath?: true;
 }
 
@@ -27,6 +28,7 @@ interface IniAssignment {
   key: string;
   equals: string;
   value: string;
+  rawValue: string;
   quote: string;
   suffix: string;
 }
@@ -104,6 +106,7 @@ function parseIni(content: string) {
       key: name.toLowerCase(),
       equals,
       value: quoteChar === '"' ? value.replace(/\\(["\\$])/g, '$1') : value,
+      rawValue: valueText,
       quote: quoteChar,
       suffix: rawValue.slice(valueText.length),
     };
@@ -206,7 +209,15 @@ function quotePhpIniPath(path: string, quote?: string): string {
   return '"' + path.replace(/\\(?=\$)|\$/g, '\\$&') + '"';
 }
 
-export function getPhpIniExtensions(content: string, files: string[], directory: string): PhpIniExtension[] {
+const imagickIniPath = '"${MENV_IMAGICK_DIR}\\php_imagick.dll"';
+const isPrivateImagickPath = (path: string) => /[\\/]ext[\\/]menv-imagick[\\/]php_imagick\.dll$/i.test(path);
+
+function matchesManagedDll(assignment: IniAssignment, dllPath: string): boolean {
+  return normalizedPath(assignment.value) === normalizedPath(dllPath)
+    || isPrivateImagickPath(dllPath) && assignment.rawValue === imagickIniPath;
+}
+
+export function getPhpIniExtensions(content: string, files: string[], directory: string, managedDlls: string[] = []): PhpIniExtension[] {
   const extensions = new Map<string, PhpIniExtension>();
   const { lines } = parseIni(content);
   const defaultDir = getExtensionDirectory(lines)?.assignment?.value ?? '';
@@ -215,6 +226,12 @@ export function getPhpIniExtensions(content: string, files: string[], directory:
     if (!name) continue;
     extensions.set(name, {
       name, fileName, directive: /^(?:opcache|xdebug)(?:[-.]|$)/.test(name) ? 'zend_extension' : 'extension', active: 0,
+    });
+  }
+  for (const dllPath of managedDlls) {
+    const name = extensionName(dllPath);
+    if (name) extensions.set(name, {
+      name, fileName: dllPath.split(/[\\/]/).at(-1)!, dllPath, directive: 'extension', active: 0,
     });
   }
   for (const { assignment, conditional } of lines) {
@@ -226,7 +243,8 @@ export function getPhpIniExtensions(content: string, files: string[], directory:
     if (!assignment.comment) {
       const target = hasPath(assignment.value) ? normalizedPath(assignment.value).replace(/\/[^/]*$/, '') : normalizedPath(defaultDir);
       entry.active++;
-      if (target && (hasPath(assignment.value) || !usesDefaultDirectory(defaultDir)) && target !== normalizedPath(directory)) {
+      if (entry.dllPath ? !matchesManagedDll(assignment, entry.dllPath)
+        : target && (hasPath(assignment.value) || !usesDefaultDirectory(defaultDir)) && target !== normalizedPath(directory)) {
         entry.customPath = true;
       }
     }
@@ -237,9 +255,11 @@ export function getPhpIniExtensions(content: string, files: string[], directory:
 
 export function togglePhpIniExtension(content: string, extension: PhpIniExtension, directory: string, enabled: boolean): string {
   const { bom, lines, quoteStart } = parseIni(content);
-  const matching = lines.filter(({ assignment, conditional }) =>
+  const named = lines.filter(({ assignment, conditional }) =>
     !conditional && assignment && isExtensionDirective(assignment.key) && extensionName(assignment.value) === extension.name,
   );
+  const privateImagick = extension.name === 'imagick' && extension.dllPath && isPrivateImagickPath(extension.dllPath);
+  const matching = privateImagick ? named.filter(({ assignment }) => matchesManagedDll(assignment!, extension.dllPath!)) : named;
   if (!enabled) {
     for (const line of matching) {
       const assignment = line.assignment!;
@@ -247,19 +267,20 @@ export function togglePhpIniExtension(content: string, extension: PhpIniExtensio
       line.text = assignment.indent + ';' + line.text.slice(assignment.indent.length);
     }
   } else {
-    if (!extension.fileName || !directory || quoteStart || matching.some(({ assignment }) => !assignment!.comment)) return content;
+    if (!extension.fileName || !directory || quoteStart || named.some(({ assignment }) => !assignment!.comment)) return content;
     const eol = content.match(/\r\n|\n|\r/)?.[0] ?? '\r\n';
     const originalDir = getExtensionDirectory(lines);
     const dirValue = originalDir?.assignment?.value ?? '';
-    const dllPath = directory + '\\' + extension.fileName;
+    const dllPath = extension.dllPath ?? directory + '\\' + extension.fileName;
     const template = matching.find(({ assignment }) => assignment?.key === extension.directive
-      && (!hasPath(assignment.value) || normalizedPath(assignment.value) === normalizedPath(dllPath)));
+      && ((!extension.dllPath && !hasPath(assignment.value)) || matchesManagedDll(assignment, dllPath)));
     const assignment = template?.assignment;
     const explicitPath = assignment && hasPath(assignment.value);
-    const useAbsoluteDll = extension.directive === 'zend_extension'
+    const useAbsoluteDll = Boolean(extension.dllPath) || extension.directive === 'zend_extension'
       || (!usesDefaultDirectory(dirValue) && normalizedPath(dirValue) !== normalizedPath(directory));
     const quote = assignment?.quote ?? '';
-    const value = useAbsoluteDll ? quotePhpIniPath(dllPath, quote) : quote + extension.fileName + quote;
+    const value = privateImagick && /[^\x00-\x7f]/.test(dllPath) ? imagickIniPath
+      : useAbsoluteDll ? quotePhpIniPath(dllPath, quote) : quote + extension.fileName + quote;
 
     const insert = (index: number, text: string) => {
       const hasTrailingNewline = !lines.length || Boolean(lines.at(-1)?.eol);
@@ -275,7 +296,7 @@ export function togglePhpIniExtension(content: string, extension: PhpIniExtensio
       }
     }
     if (template && assignment) {
-      template.text = explicitPath
+      template.text = explicitPath && !privateImagick
         ? assignment.indent + template.text.slice(assignment.indent.length + assignment.comment.length)
         : assignment.indent + assignment.name + assignment.equals + value + assignment.suffix;
     } else {

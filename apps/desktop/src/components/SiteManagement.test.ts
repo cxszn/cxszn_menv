@@ -212,7 +212,7 @@ describe('website management', () => {
     const html = await renderToString(createSSRApp(PhpServerDialog, {
       runtimes: [runtime, ts], defaultId: ts.id, sites: [], servers: [sessionServer], site: null,
       chooseDocroot: async () => null, suggestPort: async () => 8000,
-      inspectProject: createMockRuntimeService().inspectPhpSiteProject, chooseIni: async () => null,
+      inspectProject: createMockRuntimeService().inspectPhpSiteProject, checkExtensions: createMockRuntimeService().checkPhpSiteExtensions, chooseIni: async () => null,
       openIniDirectory: async () => {}, busy: false, preview: false, error: null, describeError: String,
     }));
     expect(html).toContain('NTS');
@@ -260,7 +260,7 @@ describe('website management', () => {
     const html = await renderToString(createSSRApp(PhpServerDialog, {
       runtimes: [runtime], defaultId: runtime.id, sites: [], servers: [], site: projectSite,
       chooseDocroot: async () => null, suggestPort: async () => 8000,
-      inspectProject: createMockRuntimeService().inspectPhpSiteProject, chooseIni: async () => null,
+      inspectProject: createMockRuntimeService().inspectPhpSiteProject, checkExtensions: createMockRuntimeService().checkPhpSiteExtensions, chooseIni: async () => null,
       openIniDirectory: async () => {}, busy: false, preview: false, error: null, describeError: String,
     }));
     expect(html).toContain(project.iniPath);

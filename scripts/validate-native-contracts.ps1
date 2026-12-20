@@ -2,7 +2,7 @@
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
-foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel', 'native-change-plan', 'native-web-service', 'native-php-ini')) {
+foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel', 'native-change-plan', 'native-web-service', 'native-php-ini', 'native-php-extension')) {
     $schema = Join-Path $RepoRoot "crates/application/schema/$contract.schema.json"
     $fixturePath = Join-Path $RepoRoot "crates/application/schema/fixtures/$contract.cases.json"
     $cases = Get-Content -LiteralPath $fixturePath -Raw | ConvertFrom-Json -AsHashtable
@@ -38,9 +38,10 @@ foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel
             $value = $case.value
         } else {
             $value = $baseJson | ConvertFrom-Json -AsHashtable
-            if ($case.ContainsKey('remove')) { $value.Remove($case.remove) }
+            $target = if ($case.ContainsKey('within')) { $value[$case.within] } else { $value }
+            if ($case.ContainsKey('remove')) { $target.Remove($case.remove) }
             if ($case.ContainsKey('set')) {
-                foreach ($key in $case.set.Keys) { $value[$key] = $case.set[$key] }
+                foreach ($key in $case.set.Keys) { $target[$key] = $case.set[$key] }
             }
         }
         $json = ConvertTo-Json -InputObject $value -Depth 10 -Compress

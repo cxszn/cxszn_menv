@@ -9,6 +9,60 @@ const invokeMock = vi.mocked(invoke);
 describe('Tauri runtime mapping', () => {
   beforeEach(() => invokeMock.mockReset());
 
+  it('keeps the effective PHP configuration probe explicit and forwards the website inspection', async () => {
+    const runtimeId = 'runtime';
+    const project = { projectRoot: 'D:\\Example', runDirectory: 'public' };
+    const input = { ...project, runtimeId, port: null, excludeSiteId: null, serverMode: 'php', iniMode: 'minimal', iniPath: null } as const;
+    const report = { builtIn: { json: '8.3.38' }, bundled: [], loaded: null, iniPath: null, hadStartupDiagnostics: false, options: [], warnings: [] };
+    const loaded = { ...report, loaded: report.builtIn };
+    const site = { iniPath: null, requirements: [], warnings: [] };
+    invokeMock.mockResolvedValueOnce({ ok: true, result: report })
+      .mockResolvedValueOnce({ ok: true, result: loaded })
+      .mockResolvedValueOnce({ ok: true, result: site });
+    const service = createTauriRuntimeService();
+    await expect(service.listPhpExtensions(runtimeId, false)).resolves.toEqual(report);
+    await expect(service.listPhpExtensions(runtimeId, true, project)).resolves.toEqual(loaded);
+    await expect(service.checkPhpSiteExtensions(input)).resolves.toEqual(site);
+    expect(invokeMock.mock.calls).toEqual([
+      ['list_php_extensions', { runtimeId, checkLoaded: false, project: null }],
+      ['list_php_extensions', { runtimeId, checkLoaded: true, project }],
+      ['check_php_site_extensions', { input }],
+    ]);
+  });
+
+  it('keeps the native extension binding and confirmation token for retries after a lost response', async () => {
+    const runtimeId = 'runtime';
+    const binding = {
+      action: 'upgrade', artifactId: 'redis-6.2.0', name: 'redis', version: '6.2.0', previousVersion: '6.1.0',
+      dllPath: 'R:\\PHP\\ext\\php_redis.dll', phpBuild: '8.3-nts-x64', sourceIdentity: 'preview',
+      sha256: 'a'.repeat(64), size: 8192, manual: true,
+    };
+    const plan = { planId: 'extension-plan', request: { action: 'manage-php-extension', runtimeId }, phpExtension: binding };
+    const token = { value: 'mock-confirmation' };
+    invokeMock.mockResolvedValueOnce({ ok: true, result: plan })
+      .mockResolvedValueOnce({ ok: true, result: token })
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ ok: true, result: { operationId: 'extension-op', status: 'running' } })
+      .mockResolvedValueOnce({ ok: true, result: { operationId: 'extension-op', status: 'succeeded' } });
+    const service = createTauriRuntimeService();
+    await expect(service.applyPhpExtension(plan.planId)).rejects.toThrow('PLAN_REQUIRED');
+    const approved = await service.planPhpExtension(runtimeId, 'upgrade', binding.artifactId, true);
+    expect(approved).toEqual({ planId: plan.planId, phpExtension: binding });
+    approved.phpExtension.dllPath = 'other';
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('plan_php_extension', {
+      runtimeId, artifactId: binding.artifactId, action: 'upgrade', externalConfirmed: true, idempotencyKey: expect.any(String),
+    });
+    await expect(service.applyPhpExtension(plan.planId)).rejects.toThrow('response lost');
+    await expect(service.applyPhpExtension(plan.planId)).rejects.toThrow(/未完成/);
+    await expect(service.applyPhpExtension(plan.planId)).resolves.toBeUndefined();
+    expect(invokeMock.mock.calls.slice(1)).toEqual([
+      ['issue_confirmation_token', { plan }],
+      ['apply_php_extension', { plan, confirmationToken: token }],
+      ['apply_php_extension', { plan, confirmationToken: token }],
+      ['apply_php_extension', { plan, confirmationToken: token }],
+    ]);
+  });
+
   it('keeps discovered PHP disabled and exposes its executable path', () => {
     const snapshot = mapEnvironmentSnapshot({
       runtimes: [{
@@ -219,11 +273,11 @@ describe('Tauri runtime mapping', () => {
   it('preserves command previews in the native plan and maps the lease independently of the default', async () => {
     const state = {
       runtimes: [],
-      pathLease: { enabled: true, runtimeId: null, phpCommands: { php85: 'other' }, entries: ['C:\\MEnv\\bin'] },
+      pathLease: { enabled: true, runtimeId: null, phpCommands: { php85: 'other', composer85: 'other' }, entries: ['C:\\MEnv\\bin'] },
       operations: [],
       updatedAt: 'now',
     };
-    const phpCommands = { command: 'php83', previousDefaultId: 'previous', defaultId: null };
+    const phpCommands = { command: 'php83', previousDefaultId: 'previous', defaultId: null, bindings: state.pathLease.phpCommands };
     const plan = { planId: 'disable-plan', request: { actor: 'desktop-ui', action: 'disable' }, phpCommands };
     const token = { value: 'test-token' };
     invokeMock.mockResolvedValueOnce({ ok: true, result: plan })
@@ -235,7 +289,7 @@ describe('Tauri runtime mapping', () => {
     await expect(service.planPhpChange('disable', 'previous')).resolves.toEqual({ planId: 'disable-plan', phpCommands });
     await service.applyPhpChange(plan.planId);
     await expect(service.getSnapshot()).resolves.toHaveProperty('pathLease', {
-      enabled: true, runtimeId: null, phpCommands: { php85: 'other' },
+      enabled: true, runtimeId: null, phpCommands: { php85: 'other', composer85: 'other' },
     });
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'plan_environment_change', {
       request: {

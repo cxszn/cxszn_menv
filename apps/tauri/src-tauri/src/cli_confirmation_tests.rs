@@ -134,6 +134,7 @@ fn registration_prompt_displays_verified_payload_even_when_runtime_id_is_unchang
         ini_save: None,
         php_commands: None,
         php_upgrade: None,
+        php_extension: None,
         php_site: None,
         php_files: None,
     };

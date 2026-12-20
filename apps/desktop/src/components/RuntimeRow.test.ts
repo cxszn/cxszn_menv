@@ -24,6 +24,10 @@ describe('PHP runtime row', () => {
     const render = (command?: string) => renderToString(createSSRApp(RuntimeRow, {
       runtime, command, isDefault: true, selected: false,
     }));
+    const composer = await renderToString(createSSRApp(RuntimeRow, {
+      runtime, command: 'php83', composerCommands: ['composer', 'composer83'], isDefault: true, selected: false,
+    }));
+    expect(composer).toContain('composer · composer83');
     const current = await render('php83');
     expect(current).toContain('已启用 · php83');
     expect(current).toContain('默认 php');
@@ -35,6 +39,11 @@ describe('PHP runtime row', () => {
     const legacy = await render();
     expect(legacy).not.toContain('已启用 · php83');
     expect(legacy).toContain('更新命令');
+    expect(legacy).toContain('Composer 待更新命令');
+    const unsupported = await renderToString(createSSRApp(RuntimeRow, {
+      runtime: { ...runtime, version: '7.2.4' }, selected: false,
+    }));
+    expect(unsupported).toContain('Composer 不支持此 PHP');
   });
 
   it('lets an enabled manual PHP installation update its command without dropping disable or default', async () => {

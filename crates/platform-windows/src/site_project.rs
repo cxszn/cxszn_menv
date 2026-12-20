@@ -6,9 +6,12 @@ use serde_json::Value;
 use std::fs;
 use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_NAME_NORMALIZED, FILE_SHARE_READ,
 };
 
 const COMPOSER_LIMIT: u64 = 128 * 1024;
@@ -47,7 +50,7 @@ pub fn resolve_docroot(project_root: &Path, run_directory: &str) -> Result<PathB
     Ok(docroot)
 }
 
-fn project_root_path(path: &Path) -> Result<PathBuf, PortError> {
+pub(crate) fn project_root_path(path: &Path) -> Result<PathBuf, PortError> {
     let root = normalized_docroot(path)?;
     reject_project_ini_directory(&root)?;
     let inside_private_tree = root.iter().any(|part| {
@@ -416,24 +419,54 @@ fn safe_file(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-fn read_composer(root: &Path) -> io::Result<Option<Value>> {
+pub(crate) fn read_composer(root: &Path) -> io::Result<Option<Value>> {
+    read_composer_metadata(root, "composer.json", COMPOSER_LIMIT)
+}
+
+pub(crate) fn read_composer_lock(root: &Path) -> io::Result<Option<Value>> {
+    read_composer_metadata(root, "composer.lock", 8 * 1024 * 1024)
+}
+
+fn read_composer_metadata(root: &Path, name: &str, limit: u64) -> io::Result<Option<Value>> {
+    let path = root.join(name);
     let file = match fs::OpenOptions::new()
         .read(true)
+        .share_mode(FILE_SHARE_READ.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(root.join("composer.json"))
+        .open(&path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid composer.json");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Composer metadata");
     let metadata = file.metadata()?;
-    if !clean_entry(&metadata) || !metadata.is_file() || metadata.len() > COMPOSER_LIMIT {
+    if !clean_entry(&metadata) || !metadata.is_file() || metadata.len() > limit {
+        return Err(invalid());
+    }
+    // Verify the opened file before reading if any ancestor changed after root validation.
+    let mut final_path = vec![0; path.as_os_str().len() + 5];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(file.as_raw_handle()),
+            &mut final_path,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if length == 0 || length >= final_path.len() {
+        return Err(invalid());
+    }
+    let actual = String::from_utf16(&final_path[..length]).map_err(|_| invalid())?;
+    if !actual
+        .strip_prefix(r"\\?\")
+        .zip(path.to_str())
+        .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+    {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(COMPOSER_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > COMPOSER_LIMIT {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(invalid());
     }
     let manifest: Value = serde_json::from_slice(&bytes)?;
@@ -497,7 +530,7 @@ fn satisfies(version: Version, operator: &str, bound: &str) -> Option<bool> {
     })
 }
 
-fn php_compatibility(requirement: &str, version: &str) -> Option<bool> {
+pub(crate) fn php_compatibility(requirement: &str, version: &str) -> Option<bool> {
     let (version, 3) = numeric_version(version)? else {
         return None;
     };

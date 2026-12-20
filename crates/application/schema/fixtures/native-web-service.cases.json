@@ -49,6 +49,9 @@
     { "name": "inspect project arguments", "value": {
       "input": { "projectRoot": "C:\\Sites\\demo", "runDirectory": null, "runtimeId": null, "port": null, "excludeSiteId": null, "iniMode": "version", "iniPath": null, "serverMode": "auto" }
     } },
+    { "name": "check site extensions using custom ini", "value": {
+      "input": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "runtimeId": "php-83", "port": 8000, "excludeSiteId": null, "iniMode": "custom", "iniPath": "C:\\Sites\\demo\\config\\dev.ini", "serverMode": "auto" }
+    } },
     { "name": "inspected Laravel project", "value": {
       "projectRoot": "C:\\Sites\\demo", "framework": "laravel", "runDirectory": "public", "directories": [".", "public"], "docroot": "C:\\Sites\\demo\\public",
       "entry": "index.php", "phpRequirement": "^8.2", "phpCompatible": null, "composerReady": true, "laravelRouter": "C:\\Sites\\demo\\vendor\\laravel\\framework\\src\\Illuminate\\Foundation\\resources\\server.php",
@@ -67,6 +70,9 @@
     { "name": "diagnostic", "remove": ["runtimeId","docroot","host","port"], "set": { "server": "Nginx", "detected": true, "checkedPaths": ["C:\\nginx\\conf\\nginx.conf"], "configPaths": ["C:\\nginx\\conf\\nginx.conf"], "phpReferences": ["C:\\nginx\\conf\\nginx.conf:12 · FastCGI"], "readErrors": [], "warnings": [] } }
   ],
   "invalid": [
+    { "name": "site extension check rejects caller-supplied PHP executable", "value": {
+      "input": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "runtimeId": "php-83", "port": 8000, "excludeSiteId": null, "iniMode": "version", "iniPath": null, "serverMode": "auto", "executable": "C:\\Other\\php.exe" }
+    } },
     { "name": "public bind", "set": { "host": "0.0.0.0" } },
     { "name": "privileged port", "set": { "port": 1023 } },
     { "name": "oversized port", "set": { "port": 65536 } },

@@ -1,0 +1,46 @@
+{
+  "valid": {
+    "runtimeId": "php-83", "action": "install", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "externalConfirmed": false, "idempotencyKey": "sample-ext-install"
+  },
+  "variants": [
+    { "name": "plan extension upgrade for an external installation", "set": {
+      "runtimeId": "php-manual", "action": "upgrade", "externalConfirmed": true, "idempotencyKey": "sample-ext-upgrade"
+    } },
+    { "name": "plan extension uninstall", "set": { "action": "uninstall", "idempotencyKey": "sample-ext-uninstall" } },
+    { "name": "PHP extension report without loading ini", "value": {
+      "builtIn": { "core": "8.3.15" }, "bundled": ["curl", "openssl"], "loaded": null, "iniPath": null, "hadStartupDiagnostics": false, "warnings": [],
+      "options": [
+        { "name": "xdebug", "fileName": "php_xdebug.dll", "installed": null, "installedArtifactId": null, "available": "3.4.0", "artifactId": "xdebug-3.4.0-8.3-nts-x64", "canUpgrade": false, "reason": null },
+        { "name": "redis", "fileName": "php_redis.dll", "installed": "6.0.0", "installedArtifactId": "redis-6.0.0-8.3-nts-x64", "available": "6.1.0", "artifactId": "redis-6.1.0-8.3-nts-x64", "canUpgrade": true, "reason": null }
+      ]
+    } },
+    { "name": "PHP extension report with loaded modules", "value": {
+      "builtIn": { "core": "8.3.15" }, "bundled": ["curl"], "loaded": { "core": "8.3.15", "curl": "8.3.15" },
+      "iniPath": "C:\\PHP83\\php.ini", "hadStartupDiagnostics": false, "options": [], "warnings": []
+    } },
+    { "name": "site requirement results", "value": {
+      "iniPath": "C:\\Sites\\demo\\config\\dev.ini", "warnings": [],
+      "requirements": [
+        { "extension": "curl", "constraint": "*", "source": "composer.json", "devOnly": false, "installedVersion": "8.3.15", "status": "satisfied" },
+        { "extension": "redis", "constraint": "^6.1", "source": "composer.lock", "devOnly": false, "installedVersion": "6.0.0", "status": "versionMismatch" },
+        { "extension": "gd", "constraint": "*", "source": "composer.json", "devOnly": false, "installedVersion": null, "status": "missing" },
+        { "extension": "xdebug", "constraint": "^3.4", "source": "composer.json", "devOnly": true, "installedVersion": null, "status": "needsReview" }
+      ]
+    } }
+  ],
+  "invalid": [
+    { "name": "extension plan request omits external consent field", "remove": "externalConfirmed" },
+    { "name": "extension plan request uses non-boolean consent", "set": { "externalConfirmed": "true" } },
+    { "name": "extension plan request attempts to change activation", "set": { "action": "enable" } },
+    { "name": "extension plan request accepts only a catalog artifact ID", "set": { "url": "https://example.invalid/extension" } },
+    { "name": "extension plan request has no idempotency key", "set": { "idempotencyKey": "" } },
+    { "name": "extension report missing bundled modules", "variant": "PHP extension report with loaded modules", "remove": "bundled" },
+    { "name": "extension report rejects options with unknown data", "variant": "PHP extension report without loading ini", "set": {
+      "options": [{ "name": "xdebug", "fileName": "php_xdebug.dll", "installed": null, "installedArtifactId": null, "available": null, "artifactId": null, "canUpgrade": false, "reason": null, "downloadUrl": "https://example.invalid/extension" }]
+    } },
+    { "name": "extension report module versions must be strings", "variant": "PHP extension report with loaded modules", "set": { "loaded": { "curl": true } } },
+    { "name": "site report rejects unknown requirement status", "variant": "site requirement results", "set": {
+      "requirements": [{ "extension": "xdebug", "constraint": "^3.4", "source": "composer.json", "devOnly": true, "installedVersion": null, "status": "compatible" }]
+    } }
+  ]
+}

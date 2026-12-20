@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cxszn-menv.local/schema/native-php-extension-v1",
+  "title": "MEnv native PHP extension planning and query reports",
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "nullableText": { "type": ["string", "null"] },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "moduleVersions": { "type": "object", "additionalProperties": { "type": "string" } },
+    "extensionOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "fileName", "installed", "installedArtifactId", "available", "artifactId", "canUpgrade", "reason"],
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "fileName": { "$ref": "#/$defs/text" },
+        "installed": { "$ref": "#/$defs/nullableText" },
+        "installedArtifactId": { "$ref": "#/$defs/nullableText" },
+        "available": { "$ref": "#/$defs/nullableText" },
+        "artifactId": { "$ref": "#/$defs/nullableText" },
+        "canUpgrade": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["extension", "constraint", "source", "devOnly", "installedVersion", "status"],
+      "properties": {
+        "extension": { "$ref": "#/$defs/text" },
+        "constraint": { "type": "string" },
+        "source": { "$ref": "#/$defs/text" },
+        "devOnly": { "type": "boolean" },
+        "installedVersion": { "$ref": "#/$defs/nullableText" },
+        "status": { "enum": ["satisfied", "missing", "versionMismatch", "needsReview"] }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "title": "plan_php_extension arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtimeId", "action", "artifactId", "externalConfirmed", "idempotencyKey"],
+      "properties": {
+        "runtimeId": { "$ref": "#/$defs/text" },
+        "action": { "enum": ["install", "upgrade", "uninstall"] },
+        "artifactId": { "$ref": "#/$defs/text" },
+        "externalConfirmed": { "type": "boolean", "description": "Must be true for a manually registered PHP installation. Ownership is verified against application state." },
+        "idempotencyKey": { "$ref": "#/$defs/text" }
+      }
+    },
+    {
+      "title": "list_php_extensions result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["builtIn", "bundled", "loaded", "iniPath", "hadStartupDiagnostics", "options", "warnings"],
+      "properties": {
+        "builtIn": { "$ref": "#/$defs/moduleVersions" },
+        "bundled": { "$ref": "#/$defs/strings" },
+        "loaded": { "anyOf": [{ "$ref": "#/$defs/moduleVersions" }, { "type": "null" }] },
+        "iniPath": { "$ref": "#/$defs/nullableText" },
+        "hadStartupDiagnostics": { "type": "boolean" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/extensionOption" } },
+        "warnings": { "$ref": "#/$defs/strings" }
+      }
+    },
+    {
+      "title": "check_php_site_extensions result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["iniPath", "requirements", "warnings"],
+      "properties": {
+        "iniPath": { "$ref": "#/$defs/nullableText" },
+        "requirements": { "type": "array", "items": { "$ref": "#/$defs/requirement" } },
+        "warnings": { "$ref": "#/$defs/strings" }
+      }
+    }
+  ]
+}

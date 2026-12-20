@@ -13,11 +13,13 @@ import {
   type RuntimeRecord,
 } from '../types/runtime';
 import StatusPill from './StatusPill.vue';
+import { supportsBundledComposer } from '../services/phpVersions';
 
 const props = defineProps<{
   runtime: RuntimeRecord;
   selected: boolean;
   command?: string | undefined;
+  composerCommands?: string[] | undefined;
   isDefault?: boolean;
   busy?: boolean;
   fileAction?: PhpFileAction | undefined;
@@ -131,6 +133,9 @@ const healthTone = (runtime: RuntimeRecord) => {
       <StatusPill :label="legacyLayout ? '托管 · 旧目录' : availabilityLabels[runtime.availability]" :tone="runtime.availability === 'managed' ? 'success' : 'warning'" compact />
       <StatusPill :label="enabled && command ? `已启用 · ${command}` : activationLabels[runtime.activation]" :tone="activationTone(runtime)" compact />
       <StatusPill v-if="enabled && isDefault" label="默认 php" tone="active" compact />
+      <StatusPill v-if="enabled && runtime.family === 'php'"
+        :label="composerCommands?.length ? composerCommands.join(' · ') : supportsBundledComposer(runtime.version) ? 'Composer 待更新命令' : 'Composer 不支持此 PHP'"
+        :tone="composerCommands?.length ? 'active' : 'neutral'" title="随包 Composer 2.11.4 要求 PHP ≥ 7.2.5。已有版本可通过更新命令补齐。" compact />
       <StatusPill :label="healthLabels[runtime.health]" :tone="healthTone(runtime)" :title="runtime.detail" compact />
       <StatusPill v-if="previous" label="上一版本" tone="neutral" compact />
       <StatusPill v-if="retained" label="已保留" tone="neutral" compact />

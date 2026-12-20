@@ -8,7 +8,7 @@ use tauri::Manager;
 #[path = "php_files_live_tests.rs"]
 mod live_tests;
 
-fn files() -> Result<WindowsPhpFileStore, ApplicationError> {
+pub(super) fn files() -> Result<WindowsPhpFileStore, ApplicationError> {
     Ok(WindowsPhpFileStore {
         client_dir: client_directory()?,
         data_root: current_data_root()?,

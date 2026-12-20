@@ -2,11 +2,13 @@
 use crate::catalog::{create_client_php_install_spec, embedded_php_catalog};
 use crate::install::{
     append_install_journal_for_plan, check_php_install_destination, install_php_upgrade,
-    PhpArtifactInstallSpec,
+    InstallError, PhpArtifactInstallSpec,
 };
 use crate::php::{
     now_iso, parse_architecture, parse_ini, parse_thread_safety, parse_version, run_probe,
 };
+use crate::php_extension_probe::configure_imagick;
+use crate::php_extensions::{IMAGICK_DIR, IMAGICK_INI};
 use crate::php_files::{
     entry_identity, exists, journal_owned, relocate_ini_value, remove_created, rewrite_ini,
     valid_id, Access,
@@ -15,13 +17,16 @@ use crate::php_ini::{
     extension_files, ini_hash, local_path, php_ini_path, read_ini, version_ini_path,
 };
 use cxszn_menv_domain::{
-    Architecture, Availability, Health, Ownership, PhpThreadSafety, PhpUpgradeBinding,
-    RuntimeFamily, RuntimeId, RuntimeIniInfo, RuntimeIniSource, RuntimeRecord, RuntimeSource,
+    Architecture, Availability, Health, Ownership, PhpExtensionMigrationAction, PhpThreadSafety,
+    PhpUpgradeBinding, RuntimeFamily, RuntimeId, RuntimeIniInfo, RuntimeIniSource, RuntimeRecord,
+    RuntimeSource,
 };
 use cxszn_menv_ports::{PhpUpgradeStore, PortError};
 use std::path::{Path, PathBuf};
 
 pub use crate::php_files::WindowsPhpFileStore as WindowsPhpUpgradeStore;
+
+mod extensions;
 
 const MAX_INI: u64 = 4 * 1024 * 1024;
 
@@ -146,6 +151,11 @@ impl WindowsPhpUpgradeStore {
                     .ok_or_else(invalid)?,
                 Access::Inspect,
             )?);
+        } else {
+            let ext = Path::new(&source.executable_path).with_file_name("ext");
+            if exists(&ext)? {
+                identity.push(entry_identity(&ext, Access::Inspect)?);
+            }
         }
         let mut text = String::new();
         if let Some(path) = &path {
@@ -204,6 +214,13 @@ impl WindowsPhpUpgradeStore {
             &local_path(root)?,
             target.is_none(),
         )?;
+        let extension_migrations = extensions::plan(
+            target.unwrap_or(source),
+            &config,
+            spec.as_ref()
+                .filter(|_| target.is_none())
+                .map(|spec| (target_version.as_str(), spec)),
+        )?;
         let binding = PhpUpgradeBinding {
             artifact_id: artifact_id.map(str::to_owned),
             source_version: version.to_owned(),
@@ -214,6 +231,7 @@ impl WindowsPhpUpgradeStore {
             config_identity,
             extensions: config.names(),
             external_extensions: config.external.clone(),
+            extension_migrations,
         };
         Ok(Prepared {
             binding,
@@ -261,6 +279,7 @@ impl WindowsPhpUpgradeStore {
             {
                 return Err(invalid());
             }
+            let _verified_source = extensions::lock_migrations(source, binding)?;
             commit(record)
         })();
         if let Err(error) = result {
@@ -303,11 +322,12 @@ impl PhpUpgradeStore for WindowsPhpUpgradeStore {
             return Err(invalid());
         }
         let config = prepared.config;
-        if !config.blocked.is_empty() {
-            return Err(failed(format!(
-                "扩展 {} 指向外部或无法确认的 DLL，已保留原环境。",
-                config.blocked.join("、")
-            )));
+        if let Some(blocked) = binding
+            .extension_migrations
+            .iter()
+            .find(|item| item.action == PhpExtensionMigrationAction::Block)
+        {
+            return Err(failed(&blocked.reason));
         }
         if let Some(target) = target {
             let ini = binding.config_source.as_deref().map(Path::new);
@@ -320,7 +340,11 @@ impl PhpUpgradeStore for WindowsPhpUpgradeStore {
         }
         let spec = prepared.spec.ok_or_else(invalid)?;
         let inherited = binding.config_source.as_ref().map(|_| config.text.as_str());
-        let (identity, ini) = install_php_upgrade(&spec, plan_id, inherited).map_err(failed)?;
+        let (identity, ini) = install_php_upgrade(&spec, plan_id, inherited, |stage| {
+            extensions::stage(stage, binding, &source.thread_safety)
+                .map_err(|error| InstallError::Filesystem(error.to_string()))
+        })
+        .map_err(failed)?;
         let result = self.finish_new(
             source,
             binding,
@@ -363,14 +387,15 @@ impl Config {
     }
 }
 
-// A hint for confirmation only. Every requested DLL still has to exist in the target and pass -m.
-fn bundled(name: &str) -> bool {
+/// Name hint only. This never proves ownership or authorizes a DLL copy.
+pub fn bundled(name: &str) -> bool {
     matches!(
         name,
         "bz2"
             | "com_dotnet"
             | "curl"
             | "dba"
+            | "dl_test"
             | "enchant"
             | "exif"
             | "ffi"
@@ -404,6 +429,7 @@ fn bundled(name: &str) -> bool {
             | "sysvshm"
             | "tidy"
             | "xsl"
+            | "zend_test"
             | "zip"
     )
 }
@@ -412,13 +438,15 @@ fn check_dependencies(text: &str, old: &str, new: &str) -> Result<String, PortEr
     let mut status = Ok(());
     let relocated = rewrite_ini(text, |key, raw| {
         let key = key.to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "extension" | "zend_extension" | "extension_dir"
+        ) {
+            return None;
+        }
         relocate_ini_value(&key, raw?, old, new, |from, to| {
             let relative = from[old.len()..].trim_matches('\\');
             if status.is_err()
-                || matches!(
-                    key.as_str(),
-                    "extension" | "zend_extension" | "extension_dir"
-                )
                 // An include path can resolve user scripts even at the installation root.
                 || (key != "include_path"
                     && (relative.is_empty() || relative.eq_ignore_ascii_case("ext")))
@@ -440,6 +468,18 @@ fn check_dependencies(text: &str, old: &str, new: &str) -> Result<String, PortEr
     status.map(|()| relocated)
 }
 
+fn quote_ini_path(path: &str) -> String {
+    format!("\"{}\"", path.replace("\\$", "\\\\$").replace('$', "\\$"))
+}
+
+fn imagick_ini_value(path: &str) -> String {
+    if path.is_ascii() {
+        quote_ini_path(path)
+    } else {
+        format!("\"{IMAGICK_INI}\"")
+    }
+}
+
 fn prepare_ini(text: &str, old: &str, new: &str, inherit: bool) -> Result<Config, PortError> {
     let mut config = Config::default();
     let relocated = if inherit {
@@ -447,10 +487,14 @@ fn prepare_ini(text: &str, old: &str, new: &str, inherit: bool) -> Result<Config
     } else {
         text.to_owned()
     };
-    let ext = format!(r"{new}\ext");
-    let quoted = format!("\"{}\"", ext.replace("\\$", "\\\\$").replace('$', "\\$"));
+    let source = if inherit { old } else { new };
+    let ext = format!(r"{source}\ext");
+    let imagick = format!(r"ext\{IMAGICK_DIR}\php_imagick.dll");
+    let source_imagick = format!(r"{source}\{imagick}");
+    let quoted = quote_ini_path(&format!(r"{new}\ext"));
     let mut has_dir = false;
     let mut custom_dir = false;
+    let mut imagick_is_relative = false;
     let mut malformed = false;
     config.text = rewrite_ini(&relocated, |key, raw| {
         let key = key.to_ascii_lowercase();
@@ -499,9 +543,22 @@ fn prepare_ini(text: &str, old: &str, new: &str, inherit: bool) -> Result<Config
             return None;
         }
         let dll = format!("php_{name}.dll");
-        let outside = !value.eq_ignore_ascii_case(name)
-            && !value.eq_ignore_ascii_case(&dll)
-            && !value.eq_ignore_ascii_case(&format!(r"{ext}\{dll}"));
+        let managed_variable = key == "extension"
+            && raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')) == Some(IMAGICK_INI);
+        let outside = if raw.contains("${") && raw != quote_ini_path(&value) {
+            !managed_variable
+        } else if name == "imagick" {
+            let relative = value
+                .strip_prefix(r".\")
+                .unwrap_or(&value)
+                .eq_ignore_ascii_case(&imagick);
+            imagick_is_relative |= relative;
+            !relative && !value.eq_ignore_ascii_case(&source_imagick)
+        } else {
+            !value.eq_ignore_ascii_case(name)
+                && !value.eq_ignore_ascii_case(&dll)
+                && !value.eq_ignore_ascii_case(&format!(r"{ext}\{dll}"))
+        };
         if outside {
             config.blocked.push(name.to_owned());
         }
@@ -511,11 +568,22 @@ fn prepare_ini(text: &str, old: &str, new: &str, inherit: bool) -> Result<Config
         config
             .modules
             .push((name.to_owned(), key == "zend_extension"));
-        None
+        if !inherit || outside {
+            None
+        } else if name == "imagick" {
+            Some(imagick_ini_value(&format!(r"{new}\{imagick}")))
+        } else {
+            relocate_ini_value(&key, raw, old, new, |_, _| {})
+        }
     });
     if custom_dir {
-        config.blocked = config.names();
-        config.external.clone_from(&config.blocked);
+        let names = config.names();
+        config.blocked.extend(
+            names
+                .into_iter()
+                .filter(|name| name != "imagick" || imagick_is_relative),
+        );
+        config.external.extend(config.blocked.iter().cloned());
     } else if inherit && !has_dir && !config.modules.is_empty() {
         let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let pos = if text.starts_with('\u{feff}') { 3 } else { 0 };
@@ -531,7 +599,7 @@ fn prepare_ini(text: &str, old: &str, new: &str, inherit: bool) -> Result<Config
     Ok(config)
 }
 
-fn probe(exe: &Path, args: &[&str]) -> Result<String, PortError> {
+fn probe(exe: &Path, args: &[&str], imagick: bool) -> Result<String, PortError> {
     let mut command = crate::console::background_command(exe);
     let system = std::env::var_os("SystemRoot").ok_or_else(invalid)?;
     command
@@ -541,6 +609,9 @@ fn probe(exe: &Path, args: &[&str]) -> Result<String, PortError> {
         .env("PATH", Path::new(&system).join("System32"))
         .arg("-n")
         .args(args);
+    if imagick {
+        configure_imagick(&mut command, exe)?;
+    }
     let output = run_probe(&mut command)?;
     if !output.status.success() || !output.stderr.is_empty() || output.stdout.len() > 64 * 1024 {
         return Err(failed("目标 PHP 健康检查失败，已保留原环境。"));
@@ -556,26 +627,48 @@ fn verify(
 ) -> Result<RuntimeRecord, PortError> {
     let exe = Path::new(&binding.target_executable);
     let root = exe.parent().ok_or_else(invalid)?;
+    let mut record = target_record(root, &binding.target_version, flavor)?;
+    let _verified = extensions::lock_migrations(&record, binding)?;
     let ext = root.join("ext");
     let dlls = extension_files(&ext)?;
     let mut options = vec![format!("extension_dir={}", local_path(&ext)?)];
+    let mut imagick = false;
     for (name, zend) in &config.modules {
         let dll = format!("php_{name}.dll");
-        if !dlls.iter().any(|file| file.eq_ignore_ascii_case(&dll)) {
+        let value = if name == "imagick" {
+            if *zend
+                || !binding.extension_migrations.iter().any(|item| {
+                    item.dll_name == dll
+                        && item.artifact_id.is_some()
+                        && item.enabled
+                        && matches!(
+                            item.action,
+                            PhpExtensionMigrationAction::Migrate
+                                | PhpExtensionMigrationAction::ReuseTarget
+                        )
+                })
+            {
+                return Err(invalid());
+            }
+            imagick = true;
+            imagick_ini_value(&local_path(&ext.join(IMAGICK_DIR).join(&dll))?)
+        } else if dlls.iter().any(|file| file.eq_ignore_ascii_case(&dll)) {
+            dll
+        } else {
             return Err(failed(format!(
                 "目标 PHP 缺少兼容扩展 {name}，已保留原环境。"
             )));
-        }
+        };
         options.push(format!(
-            "{}extension={dll}",
+            "{}extension={value}",
             if *zend { "zend_" } else { "" }
         ));
     }
-    let version = probe(exe, &["-v"])?;
+    let version = probe(exe, &["-v"], false)?;
     if parse_version(&version).as_deref() != Some(&binding.target_version)
         || parse_architecture(&version) != Architecture::X64
         || parse_thread_safety(&version) != *flavor
-        || parse_ini(&probe(exe, &["--ini"])?, "").source != RuntimeIniSource::None
+        || parse_ini(&probe(exe, &["--ini"], false)?, "").source != RuntimeIniSource::None
     {
         return Err(failed("目标 PHP 实际版本、构建或隔离配置检查失败。"));
     }
@@ -597,6 +690,7 @@ fn verify(
                 "--",
                 &path,
             ],
+            false,
         );
         if !result.is_ok_and(|stdout| stdout.is_empty()) {
             return Err(failed("目标 PHP 无法解析 php.ini，已保留原环境。"));
@@ -611,27 +705,36 @@ fn verify(
         .flat_map(|option| ["-d", option.as_str()])
         .collect();
     args.push("-m");
-    let modules = probe(exe, &args);
+    let modules = probe(exe, &args, imagick);
     if !modules.is_ok_and(|text| modules_loaded(&text, &binding.extensions)) {
         return Err(failed(format!(
             "目标 PHP 无法正常加载扩展（{}），已保留原环境。",
             binding.extensions.join("、")
         )));
     }
-    let mut record = RuntimeRecord::discovered(
-        RuntimeId::windows_php(&binding.target_executable).map_err(|_| invalid())?,
-        RuntimeFamily::Php,
-        &binding.target_version,
-        Architecture::X64,
-        &binding.target_executable,
-        RuntimeSource::ManagedCatalog,
-    );
-    record.root_path = local_path(root)?;
-    record.thread_safety = flavor.clone();
     record.health = Health::Healthy;
     record.ini = ini_info;
     record.first_seen_at = now_iso();
     record.last_checked_at.clone_from(&record.first_seen_at);
+    Ok(record)
+}
+
+fn target_record(
+    root: &Path,
+    version: &str,
+    flavor: &PhpThreadSafety,
+) -> Result<RuntimeRecord, PortError> {
+    let executable = local_path(&root.join("php.exe"))?;
+    let mut record = RuntimeRecord::discovered(
+        RuntimeId::windows_php(&executable).map_err(|_| invalid())?,
+        RuntimeFamily::Php,
+        version,
+        Architecture::X64,
+        executable,
+        RuntimeSource::ManagedCatalog,
+    );
+    record.root_path = local_path(root)?;
+    record.thread_safety = flavor.clone();
     Ok(record)
 }
 

@@ -5,6 +5,8 @@
 //! behind the `RuntimeProvider`, `UserPathStore`, and `ProcessProbe` ports.
 
 pub mod catalog;
+#[cfg(windows)]
+mod composer;
 pub mod conpty;
 #[cfg(windows)]
 pub mod console;
@@ -14,6 +16,12 @@ pub mod mysql;
 pub mod node;
 pub mod path;
 pub mod php;
+#[cfg(windows)]
+pub mod php_extension_catalog;
+#[cfg(windows)]
+pub mod php_extension_probe;
+#[cfg(windows)]
+pub mod php_extensions;
 #[cfg(windows)]
 pub mod php_files;
 #[cfg(windows)]
@@ -30,6 +38,8 @@ pub mod python;
 pub mod shim;
 #[cfg(windows)]
 pub mod site_project;
+#[cfg(windows)]
+pub mod site_requirements;
 pub mod store;
 #[cfg(windows)]
 pub mod web_actions;

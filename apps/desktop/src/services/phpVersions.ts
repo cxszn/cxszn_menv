@@ -11,6 +11,8 @@ export function phpBuildKey({ version, architecture }: PhpBuild, threadSafety?: 
 
 export const comparePhpVersions = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
 
+export const supportsBundledComposer = (version: string) => /^\d+\.\d+\.\d+$/.test(version) && comparePhpVersions(version, '7.2.5') >= 0;
+
 export interface RuntimeGroup {
   key: string;
   current: RuntimeRecord;

@@ -57,12 +57,18 @@ impl<S: EnvironmentStore, P: UserPathStore> Orchestrator<S, P> {
         if plan.php_site.is_some() != plan.request.action.is_php_site() {
             return Err(ApplicationError::PlanTampered);
         }
+        if plan.php_extension.is_some() || plan.request.action == ChangeAction::ManagePhpExtension {
+            plan.extension_binding()?;
+        }
         if !matches!(
             plan.request.action,
             ChangeAction::Install | ChangeAction::Register
         ) && plan.plan_hash != hash_plan(plan)?
         {
             return Err(ApplicationError::PlanTampered);
+        }
+        if let Some(upgrade) = &plan.php_upgrade {
+            php_upgrade::check_migrations(upgrade)?;
         }
         let now = now_epoch_seconds();
         if plan.expires_at_epoch_seconds <= now {

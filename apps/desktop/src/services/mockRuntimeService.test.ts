@@ -1,7 +1,271 @@
 import { describe, expect, it } from 'vitest';
 import { createMockRuntimeService } from './mockRuntimeService';
+import { supportsBundledComposer } from './phpVersions';
+import { phpExtensionRows } from '../components/phpExtensionState';
+import { togglePhpIniExtension } from './phpIni';
 
 describe('mock runtime service', () => {
+  it('keeps extension DLL installation separate from effective PHP configuration and site checks', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const input = {
+      projectRoot: 'C:\\Projects\\laravel-demo', runDirectory: 'public', runtimeId, port: null, excludeSiteId: null,
+      iniMode: 'version', iniPath: null, serverMode: 'auto',
+    } as const;
+    const before = await service.listPhpExtensions(runtimeId, false);
+    await expect(service.listPhpExtensions(runtimeId, true)).rejects.toThrow(/php.ini/);
+    expect(before.options.find(({ name }) => name === 'memcached')?.reason).toContain('运行库');
+    expect(before.builtIn).toHaveProperty('bcmath');
+    expect(before.bundled).toContain('sodium');
+    expect(before.options.find(({ name }) => name === 'mongodb')?.available).toBe('2.6.0');
+    const redis = before.options.find(({ name }) => name === 'redis')!;
+    expect(before.loaded).toBeNull();
+    expect(redis).toMatchObject({ installed: expect.any(String), canUpgrade: true });
+    const plan = await service.planPhpExtension(runtimeId, 'upgrade', redis.artifactId!, false);
+    await service.applyPhpExtension(plan.planId);
+    const upgraded = (await service.listPhpExtensions(runtimeId, false)).options.find(({ name }) => name === 'redis')!;
+    expect(upgraded).toMatchObject({ installed: redis.available, canUpgrade: false, installedArtifactId: redis.artifactId });
+    const apcu = before.options.find(({ name }) => name === 'apcu')!;
+    await service.applyPhpExtension((await service.planPhpExtension(runtimeId, 'install', apcu.artifactId!, false)).planId);
+    expect((await service.checkPhpSiteExtensions({ ...input, iniMode: 'minimal' })).requirements).toContainEqual(expect.objectContaining({ extension: 'redis', status: 'missing' }));
+    const source = await service.readPhpIni(runtimeId);
+    const ini = await service.planPhpIniSave(source, `extension_dir = "${source.extensionDir}"\r\nextension=php_redis.dll`);
+    await service.applyPhpIniSave(ini.planId);
+    expect((await service.listPhpExtensions(runtimeId, true)).loaded).toMatchObject({ redis: redis.available });
+    expect((await service.checkPhpSiteExtensions(input)).requirements).toContainEqual(expect.objectContaining({ extension: 'redis', status: 'satisfied' }));
+    await expect(service.planPhpExtension(runtimeId, 'uninstall', upgraded.installedArtifactId!, false)).rejects.toThrow(/扩展/);
+    const upgrade = await service.planPhpUpgrade(runtimeId, 'php-8.3.38-nts-x64', null);
+    expect(upgrade.phpUpgrade.extensionMigrations).toContainEqual(expect.objectContaining({
+      dllName: 'php_redis.dll', enabled: true, action: 'migrate', artifactId: redis.artifactId,
+    }));
+    expect(upgrade.phpUpgrade.extensionMigrations).toContainEqual(expect.objectContaining({
+      dllName: 'php_apcu.dll', enabled: false, action: 'migrate', artifactId: apcu.artifactId,
+    }));
+    await service.applyPhpUpgrade(upgrade.planId);
+    const next = await service.listPhpExtensions('php-8.3.38-x64-nts', true);
+    expect(next.loaded).toMatchObject({ redis: redis.available });
+    expect(next.loaded).not.toHaveProperty('apcu');
+    expect(next.options).toContainEqual(expect.objectContaining({ name: 'apcu', installed: apcu.available }));
+  });
+
+  it('installs isolated Imagick, enables it separately and migrates its owned path on PHP upgrade', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const report = await service.listPhpExtensions(runtimeId, false);
+    const option = report.options.find(({ name }) => name === 'imagick')!;
+    expect(option).toMatchObject({ available: '3.8.1', installed: null, reason: null });
+    const plan = await service.planPhpExtension(runtimeId, 'install', option.artifactId!, false);
+    const source = await service.readPhpIni(runtimeId);
+    expect(plan.phpExtension.dllPath).toBe(source.extensionDir + '\\menv-imagick\\php_imagick.dll');
+    expect(plan.phpExtension).toMatchObject({ runtimeFileCount: 169, rootFileCount: 27 });
+    await service.applyPhpExtension(plan.planId);
+    const installed = await service.readPhpIni(runtimeId);
+    expect(installed.extensions).not.toContain('php_imagick.dll');
+    expect(installed.content).toBe(source.content);
+    const row = phpExtensionRows('', '', installed, await service.listPhpExtensions(runtimeId, false))
+      .find(({ name }) => name === 'imagick')!;
+    expect(row.fileName).toBe('php_imagick.dll');
+    const content = togglePhpIniExtension('extension_dir="ext"\r\n', row, source.extensionDir, true);
+    await service.applyPhpIniSave((await service.planPhpIniSave(installed, content)).planId);
+    expect((await service.listPhpExtensions(runtimeId, true)).loaded).toHaveProperty('imagick', '3.8.1');
+    const upgrade = await service.planPhpUpgrade(runtimeId, 'php-8.3.38-nts-x64', null);
+    expect(upgrade.phpUpgrade.externalExtensions).not.toContain('imagick');
+    expect(upgrade.phpUpgrade.extensionMigrations).toContainEqual(expect.objectContaining({
+      dllName: 'php_imagick.dll', enabled: true, action: 'migrate', artifactId: option.artifactId,
+    }));
+    expect(upgrade.phpUpgrade.extensionMigrations?.find(({ dllName }) => dllName === 'php_imagick.dll')?.reason).toContain('27');
+    expect(upgrade.phpUpgrade.extensionMigrations?.find(({ dllName }) => dllName === 'php_imagick.dll')?.reason).toContain('143');
+    await service.applyPhpUpgrade(upgrade.planId);
+    expect((await service.listPhpExtensions('php-8.3.38-x64-nts', true)).loaded).toHaveProperty('imagick', '3.8.1');
+    const next = await service.readPhpIni('php-8.3.38-x64-nts');
+    expect(next.content).toContain(next.extensionDir + '\\menv-imagick\\php_imagick.dll');
+    expect(next.content).not.toContain(source.extensionDir);
+  });
+
+  it('recognizes retained managed Imagick variables and rewrites them to the ASCII PHP upgrade target', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const option = (await service.listPhpExtensions(runtimeId, false)).options.find(({ name }) => name === 'imagick')!;
+    await service.applyPhpExtension((await service.planPhpExtension(runtimeId, 'install', option.artifactId!, false)).planId);
+    const ini = 'extension="${MENV_IMAGICK_DIR}\\php_imagick.dll"\n;extension="D:\\External\\php_imagick.dll"\nextension=php_curl.dll\n';
+    await service.applyPhpIniSave((await service.planPhpIniSave(await service.readPhpIni(runtimeId), ini)).planId);
+    expect((await service.listPhpExtensions(runtimeId, true)).loaded).toHaveProperty('imagick', '3.8.1');
+    const plan = await service.planPhpUpgrade(runtimeId, 'php-8.3.38-nts-x64', null);
+    await service.applyPhpUpgrade(plan.planId);
+    const target = await service.readPhpIni('php-8.3.38-x64-nts');
+    expect(target.content).toContain(`extension="${target.extensionDir}\\menv-imagick\\php_imagick.dll"`);
+    expect(target.content).not.toContain('${MENV_IMAGICK_DIR}');
+    expect(target.content).toContain(';extension="D:\\External\\php_imagick.dll"\nextension=php_curl.dll');
+    expect((await service.listPhpExtensions('php-8.3.38-x64-nts', true)).loaded).toHaveProperty('imagick', '3.8.1');
+  });
+
+  it('probes a non-ASCII manually registered Imagick path through the child variable declaration', async () => {
+    const service = createMockRuntimeService();
+    const registration = await service.planPhpRegister('D:\\开发环境\\php-8.5.14\\php.exe');
+    await service.applyPhpRegister(registration.planId);
+    const id = registration.runtime.id;
+    const option = (await service.listPhpExtensions(id, false)).options.find(({ name }) => name === 'imagick')!;
+    await service.applyPhpExtension((await service.planPhpExtension(id, 'install', option.artifactId!, true)).planId);
+    const source = await service.readPhpIni(id);
+    const row = phpExtensionRows('', '', source, await service.listPhpExtensions(id, false)).find(({ name }) => name === 'imagick')!;
+    const content = togglePhpIniExtension('', row, source.extensionDir, true);
+    expect(content).toBe('extension = "${MENV_IMAGICK_DIR}\\php_imagick.dll"\r\n');
+    const plan = await service.planPhpIniSave(source, content, { externalConfirmed: true, legacy: null });
+    await service.applyPhpIniSave(plan.planId);
+    expect((await service.listPhpExtensions(id, true)).loaded).toHaveProperty('imagick', '3.8.1');
+  });
+
+  it.each(['8.3.38', '8.4.22', '8.5.14'].flatMap((version) => ['ts', 'nts'].map((ts) => ({ version, ts }))))(
+    'matches Imagick for manual PHP $version $ts and requires separate external acknowledgement', async ({ version, ts }) => {
+      const service = createMockRuntimeService();
+      const registration = await service.planPhpRegister(`D:\\PHP\\${ts}\\php-${version}\\php.exe`);
+      await service.applyPhpRegister(registration.planId);
+      const option = (await service.listPhpExtensions(registration.runtime.id, false)).options.find(({ name }) => name === 'imagick')!;
+      expect(option).toMatchObject({ available: '3.8.1', reason: null });
+      expect(option.artifactId).toContain(`8.${version.split('.')[1]}-x64-${ts}`);
+      await expect(service.planPhpExtension(registration.runtime.id, 'install', option.artifactId!, false))
+        .rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+      const plan = await service.planPhpExtension(registration.runtime.id, 'install', option.artifactId!, true);
+      expect(plan.phpExtension).toMatchObject({ manual: true, dllPath: `D:\\PHP\\${ts}\\php-${version}\\ext\\menv-imagick\\php_imagick.dll` });
+    },
+  );
+
+  it('rechecks a website ini reference after an extension removal is planned', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const project = { projectRoot: 'D:\\Sites\\laravel-demo', runDirectory: 'public' };
+    const redis = (await service.listPhpExtensions(runtimeId, false)).options.find(({ name }) => name === 'redis')!;
+    const uninstall = await service.planPhpExtension(runtimeId, 'uninstall', redis.installedArtifactId!, false);
+    const version = await service.readPhpIni(runtimeId);
+    await service.applyPhpIniSave((await service.planPhpIniSave(version, 'memory_limit=256M')).planId);
+    const source = await service.readPhpIni(runtimeId, project);
+    const { path: iniPath } = await service.applyPhpIniSave((await service.planPhpIniSave(source, 'memory_limit=256M')).planId);
+    const config = await service.readPhpIni(runtimeId, project);
+    await service.applyPhpIniSave((await service.planPhpIniSave(config, 'extension=php_redis.dll')).planId);
+    const input = { ...project, runtimeId, iniMode: 'custom', iniPath, serverMode: 'php', port: 8765, excludeSiteId: null } as const;
+    const site = await service.inspectPhpSiteProject(input);
+    const plan = await service.planPhpSite({
+      id: null, runtimeId, name: '站点', docroot: site.docroot, port: input.port, allowDuplicate: false,
+      project: { ...project, framework: site.framework, iniMode: input.iniMode, serverMode: input.serverMode, iniPath },
+    }, null);
+    await service.applyPhpSite(plan.planId);
+    expect((await service.listPhpExtensions(runtimeId, false, project)).loaded).toBeNull();
+    expect((await service.listPhpExtensions(runtimeId, true, project)).loaded).toMatchObject({ redis: redis.installed });
+    expect((await service.checkPhpSiteExtensions(input)).requirements).toContainEqual(expect.objectContaining({ extension: 'redis', status: 'versionMismatch' }));
+    await expect(service.applyPhpExtension(uninstall.planId)).rejects.toMatchObject({ code: 'INVALID_PATH' });
+  });
+
+  it('blocks PHP upgrade while the effective ini references an unknown DLL', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const source = await service.readPhpIni(runtimeId);
+    await service.applyPhpIniSave((await service.planPhpIniSave(source, 'extension=php_unknown.dll')).planId);
+    const plan = await service.planPhpUpgrade(runtimeId, 'php-8.3.38-nts-x64', null);
+    expect(plan.phpUpgrade.extensionMigrations).toContainEqual(expect.objectContaining({
+      dllName: 'php_unknown.dll', enabled: true, action: 'block', artifactId: null,
+    }));
+    await expect(service.applyPhpUpgrade(plan.planId)).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    expect((await service.getSnapshot()).runtimes.some(({ version }) => version === plan.phpUpgrade.targetVersion)).toBe(false);
+  });
+
+  it('keeps an external Imagick declaration unowned even beside a managed private installation', async () => {
+    const service = createMockRuntimeService();
+    const runtimeId = 'php-8.3-x64-nts';
+    const option = (await service.listPhpExtensions(runtimeId, false)).options.find(({ name }) => name === 'imagick')!;
+    await service.applyPhpExtension((await service.planPhpExtension(runtimeId, 'install', option.artifactId!, false)).planId);
+    const source = await service.readPhpIni(runtimeId);
+    const content = 'extension="D:\\Other PHP\\php_imagick.dll"';
+    await service.applyPhpIniSave((await service.planPhpIniSave(source, content)).planId);
+    const report = await service.listPhpExtensions(runtimeId, true);
+    expect(report.loaded).not.toHaveProperty('imagick');
+    expect(report.hadStartupDiagnostics).toBe(true);
+    const upgrade = await service.planPhpUpgrade(runtimeId, 'php-8.3.38-nts-x64', null);
+    expect(upgrade.phpUpgrade.extensionMigrations).toContainEqual(expect.objectContaining({
+      dllName: 'php_imagick.dll', action: 'block', enabled: true,
+    }));
+    await expect(service.applyPhpUpgrade(upgrade.planId)).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    expect((await service.readPhpIni(runtimeId)).content).toBe(content);
+  });
+
+  it('requires registration and a separate acknowledgement before planning an external extension write', async () => {
+    const service = createMockRuntimeService();
+    await expect(service.planPhpExtension('php-7.4-x64-ts', 'install', 'example', true)).rejects.toMatchObject({ code: 'RUNTIME_NOT_MANAGED' });
+    const registration = await service.planPhpRegister('D:\\PHP\\php-8.3.38\\php.exe');
+    await service.applyPhpRegister(registration.planId);
+    const id = registration.runtime.id;
+    const before = await service.listPhpExtensions(id, false);
+    const apcu = before.options.find(({ name }) => name === 'apcu')!;
+    await expect(service.planPhpExtension(id, 'install', apcu.artifactId!, false)).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+    const plan = await service.planPhpExtension(id, 'install', apcu.artifactId!, true);
+    expect(plan.phpExtension.manual).toBe(true);
+    expect(await service.listPhpExtensions(id, false)).toEqual(before);
+    await service.applyPhpExtension(plan.planId);
+    const uninstall = await service.planPhpExtension(id, 'uninstall', apcu.artifactId!, true);
+    await service.applyPhpExtension(uninstall.planId);
+    expect(await service.listPhpExtensions(id, false)).toEqual(before);
+  });
+  it.each(['disable', 'unregister', 'delete-directory', 'uninstall'] as const)(
+    'keeps unrelated legacy command bindings unchanged on %s', async (action) => {
+      const service = createMockRuntimeService();
+      let runtimeId: string;
+      if (action === 'uninstall') {
+        const artifact = (await service.listPhpCatalog()).find(({ available, version }) => available && version.startsWith('8.5.'))!;
+        const installed = await service.applyPhpInstall((await service.planPhpInstall(artifact.artifactId)).planId);
+        runtimeId = installed.runtimes.find(({ version }) => version === artifact.version)!.id;
+      } else {
+        const registration = await service.planPhpRegister('D:\\PHP\\php-8.5.14\\php.exe');
+        await service.applyPhpRegister(registration.planId);
+        runtimeId = registration.runtime.id;
+      }
+      const enable = await service.planPhpChange('enable', runtimeId);
+      // 模拟已有 PHP 命令、尚未发布 Composer 的旧快照。
+      enable.phpCommands.bindings = { php: 'php-8.3-x64-nts', php83: 'php-8.3-x64-nts', php85: runtimeId };
+      await service.applyPhpChange(enable.planId);
+      const expected = { php: 'php-8.3-x64-nts', php83: 'php-8.3-x64-nts' };
+      if (action === 'disable') {
+        const plan = await service.planPhpChange('disable', runtimeId);
+        expect(plan.phpCommands.bindings).toEqual(expected);
+        await service.applyPhpChange(plan.planId);
+      } else {
+        const plan = await service.planPhpFiles('uninstall', runtimeId, action === 'uninstall' ? undefined : action);
+        expect(plan.phpCommands?.bindings).toEqual(expected);
+        await service.applyPhpFiles(plan.planId);
+      }
+      expect((await service.getSnapshot()).pathLease.phpCommands).toEqual(expected);
+    },
+  );
+
+  it('binds Composer to the enabled minor and the default PHP, respecting the bundled minimum', async () => {
+    expect(['unknown', '5.6.40', '7.2.4', '7.2.5', '7.4.33', '8.5.14'].map(supportsBundledComposer)).toEqual([false, false, false, true, true, true]);
+    const service = createMockRuntimeService();
+    const first = 'php-8.3-x64-nts';
+    const second = 'php-8.2-x64-nts';
+    const enable = await service.planPhpChange('enable', second);
+    expect(enable.phpCommands.bindings).toMatchObject({ composer: first, composer83: first, composer82: second });
+    await service.applyPhpChange(enable.planId);
+    expect((await service.getSnapshot()).pathLease.phpCommands).toEqual(enable.phpCommands.bindings);
+    const setDefault = await service.planPhpChange('set-default', second);
+    expect(setDefault.phpCommands.bindings).toMatchObject({ composer: second, composer83: first, composer82: second });
+    await service.applyPhpChange(setDefault.planId);
+    const disable = await service.planPhpChange('disable', second);
+    expect(disable.phpCommands.bindings).toEqual({ php83: first, composer83: first });
+    await service.applyPhpChange(disable.planId);
+    expect((await service.getSnapshot()).pathLease.phpCommands).toEqual(disable.phpCommands.bindings);
+  });
+
+  it('removes the default Composer for older PHP while preserving supported branch commands', async () => {
+    const service = createMockRuntimeService();
+    const old = await service.planPhpRegister('D:\\PHP\\php-5.6.40\\php.exe');
+    await service.applyPhpRegister(old.planId);
+    const enable = await service.planPhpChange('enable', old.runtime.id);
+    expect(enable.phpCommands.bindings).toMatchObject({ php56: old.runtime.id, composer83: 'php-8.3-x64-nts' });
+    expect(enable.phpCommands.bindings).not.toHaveProperty('composer56');
+    await service.applyPhpChange(enable.planId);
+    const setDefault = await service.planPhpChange('set-default', old.runtime.id);
+    expect(setDefault.phpCommands.bindings).not.toHaveProperty('composer');
+    await service.applyPhpChange(setDefault.planId);
+    expect((await service.getSnapshot()).pathLease.phpCommands).toEqual(setDefault.phpCommands.bindings);
+  });
   it('discards unused registration plans and permits detected PHP to be imported once', async () => {
     const service = createMockRuntimeService();
     const snapshot = await service.getSnapshot();
@@ -49,7 +313,7 @@ describe('mock runtime service', () => {
     expect(disable.phpCommands).toMatchObject({ previousDefaultId: second, defaultId: null });
     await service.applyPhpChange(disable.planId);
     const disabled = await service.getSnapshot();
-    expect(disabled.pathLease).toEqual({ enabled: true, runtimeId: null, phpCommands: { php83: first } });
+    expect(disabled.pathLease).toEqual({ enabled: true, runtimeId: null, phpCommands: { php83: first, composer83: first } });
     expect(disabled.runtimes.find(({ id }) => id === 'python-3.12-x64')?.activation).toBe('disabled');
     await expect(service.planPhpChange('enable', 'python-3.12-x64')).rejects.toThrow('RUNTIME_NOT_SUPPORTED');
   });
@@ -102,7 +366,9 @@ describe('mock runtime service', () => {
     const migrated = await service.getSnapshot();
     const runtime = migrated.runtimes.find(({ version }) => version === active.version)!;
     expect(runtime).toMatchObject({ path: 'R:\\MEnv\\env\\php\\8.3.14\\php.exe', activation: 'active' });
-    expect(migrated.pathLease).toEqual({ enabled: true, runtimeId: runtime.id, phpCommands: { php: runtime.id, php83: runtime.id, php82: otherId } });
+    expect(migrated.pathLease).toEqual({ enabled: true, runtimeId: runtime.id, phpCommands: {
+      php: runtime.id, php83: runtime.id, php82: otherId, composer: runtime.id, composer83: runtime.id, composer82: otherId,
+    } });
     const ini = await service.readPhpIni(runtime.id);
     expect(ini).toMatchObject({ path: 'R:\\MEnv\\env\\php\\8.3.14\\php.ini', content: 'extension=mbstring' });
 
@@ -112,7 +378,7 @@ describe('mock runtime service', () => {
     await service.applyPhpFiles(uninstall.planId);
     const after = await service.getSnapshot();
     expect(after.runtimes).toEqual(before.runtimes.filter(({ id }) => id !== active.id));
-    expect(after.pathLease).toEqual({ enabled: true, runtimeId: null, phpCommands: { php82: otherId } });
+    expect(after.pathLease).toEqual({ enabled: true, runtimeId: null, phpCommands: { php82: otherId, composer82: otherId } });
     await expect(service.readPhpIni(runtime.id)).rejects.toThrow('RUNTIME_NOT_FOUND');
   });
 
@@ -128,7 +394,7 @@ describe('mock runtime service', () => {
     });
     await service.applyPhpChange(change.planId);
     const activated = await service.getSnapshot();
-    expect(activated.pathLease.phpCommands).toEqual({ php: next.id, php83: next.id });
+    expect(activated.pathLease.phpCommands).toEqual({ php: next.id, php83: next.id, composer: next.id, composer83: next.id });
     expect(activated.runtimes.find(({ id }) => id === 'php-8.3-x64-nts')?.activation).toBe('disabled');
   });
 
@@ -152,7 +418,7 @@ describe('mock runtime service', () => {
     expect(await service.getSnapshot()).toEqual(before);
     await service.applyPhpUpgrade(upgrade.planId);
     const upgraded = await service.getSnapshot();
-    expect(upgraded.pathLease.phpCommands).toEqual({ php: next, php83: next, php82: other });
+    expect(upgraded.pathLease.phpCommands).toEqual({ php: next, php83: next, php82: other, composer: next, composer83: next, composer82: other });
     expect(upgraded.runtimes.find(({ id }) => id === old)?.activation).toBe('disabled');
     expect(upgraded.runtimes.find(({ id }) => id === next)?.activation).toBe('active');
     expect(upgraded.runtimes.filter(({ id }) => id !== old && id !== next)).toEqual(before.runtimes.filter(({ id }) => id !== old));

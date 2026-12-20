@@ -3,6 +3,16 @@ use cxszn_menv_core::application::Orchestrator;
 use cxszn_menv_core::domain::{RuntimeFamily, RuntimeId};
 use cxszn_menv_core::ports::EmptyEnvironmentStore;
 
+#[test]
+fn extension_changes_cannot_be_signed_through_the_generic_cli() {
+    let mut plan = native_plan(ChangeAction::ManagePhpExtension, None);
+    plan.plan_hash = cxszn_menv_core::application::hash_plan(&plan).unwrap();
+    assert!(matches!(
+        validate_native_plan_payload(&plan, None),
+        Err(ApplicationError::UnsupportedChangeAction)
+    ));
+}
+
 fn native_plan(action: ChangeAction, runtime_id: Option<RuntimeId>) -> ChangePlan {
     let now = now_epoch_seconds();
     ChangePlan {
@@ -24,6 +34,7 @@ fn native_plan(action: ChangeAction, runtime_id: Option<RuntimeId>) -> ChangePla
         ini_save: None,
         php_commands: None,
         php_upgrade: None,
+        php_extension: None,
         php_site: None,
         php_files: None,
     }

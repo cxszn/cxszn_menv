@@ -60,6 +60,33 @@ pub(super) fn install_once(root: &Path, artifact: &str, spec: &PhpArtifactInstal
     exe
 }
 
+#[test]
+#[ignore = "requires MENV_LIVE_EXTENSIONS=1 and a new isolated MENV_EXTENSION_ROOT"]
+fn extension_seed() {
+    assert_eq!(std::env::var("MENV_LIVE_EXTENSIONS").as_deref(), Ok("1"));
+    let root = isolated_root("MENV_EXTENSION_ROOT");
+    let artifact = "php-8.5.11-nts-x64";
+    let spec = catalog::create_client_php_install_spec(
+        &catalog::embedded_php_catalog().unwrap(),
+        artifact,
+        &root.join("data"),
+        &root.join("client"),
+    )
+    .unwrap();
+    let php = install_once(&root, artifact, &spec);
+    let info = cxszn_menv_core::windows::php_extension_probe::probe(&php, None).unwrap();
+    assert_eq!(info.version, "8.5.11");
+    assert!(info.modules.contains_key("bcmath"));
+    assert!(!info.modules.contains_key("sodium"));
+    println!(
+        "PHP {} / {} / {} / {} built-in modules",
+        info.version,
+        info.extension_build,
+        info.zend_extension_build,
+        info.modules.len()
+    );
+}
+
 // Simulate the user PATH and publish copies of the compiled native launcher.
 pub(super) struct IsolatedBin {
     launcher: PathBuf,
@@ -101,14 +128,28 @@ impl UserPathStore for IsolatedBin {
         _: Option<&str>,
         commit: &mut dyn FnMut(Vec<String>) -> Result<(), PortError>,
     ) -> Result<(), PortError> {
-        for name in before.keys().chain(after.keys()) {
-            assert!(matches!(name.as_str(), "php" | "php83" | "php85"));
+        for (name, target) in before.iter().chain(after) {
+            assert!(matches!(
+                name.as_str(),
+                "php" | "php83" | "php85" | "composer" | "composer83" | "composer85"
+            ));
+            if let Some(suffix) = name.strip_prefix("composer") {
+                let php = format!("php{suffix}");
+                assert!(before.get(&php) == Some(target) || after.get(&php) == Some(target));
+            }
         }
-        for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        // This ini fixture only invokes PHP. Composer publishing is covered by live_composer.
+        for name in before
+            .keys()
+            .filter(|name| name.starts_with("php") && !after.contains_key(*name))
+        {
             fs::remove_file(bin.join(format!("{name}.target"))).unwrap();
             fs::remove_file(bin.join(format!("{name}.exe"))).unwrap();
         }
         for (name, target) in after {
+            if !name.starts_with("php") {
+                continue;
+            }
             let launcher = bin.join(format!("{name}.exe"));
             if !launcher.exists() {
                 fs::copy(&self.launcher, &launcher).unwrap();

@@ -29,6 +29,7 @@ const emit = defineEmits<{
   environment: [runtimeId: string | null];
   configure: [runtime: RuntimeRecord, event: MouseEvent];
   configureProject: [runtime: RuntimeRecord, event: MouseEvent, project: PhpIniProject];
+  manageExtension: [runtime: RuntimeRecord, event: MouseEvent, project: PhpIniProject | null, name: string];
   download: [];
   import: [];
   logs: [serverId: string, event: MouseEvent];
@@ -579,12 +580,13 @@ async function openIniDirectory(runtimeId: string) {
     </div>
     <PhpServerDialog v-if="editor" ref="editorDialog" :runtimes="runtimes" :default-id="defaultId" :sites="websites" :servers="servers"
       :site="editor.site" :duplicate-of="editor.duplicateOf" :choose-docroot="service.choosePhpDocroot"
-      :inspect-project="service.inspectPhpSiteProject" :choose-ini="service.choosePhpSiteIni"
-      :open-ini-directory="service.openPhpIniDirectory" :config-revision="configRevision"
+      :inspect-project="service.inspectPhpSiteProject" :check-extensions="service.checkPhpSiteExtensions" :choose-ini="service.choosePhpSiteIni"
+      :open-ini-directory="service.openPhpIniDirectory" :config-revision="configRevision" :changed-ini-server-ids="changedIniServerIds"
       :suggest-port="service.suggestPhpServerPort" :busy="busy" :preview="preview" :error="planError" :describe-error="describeError"
       @close="closeEditor" @change="planError = null" @open="emit('open', $event)" @save="prepareSave"
       @configure="(runtime, event) => emit('configure', runtime, event)"
-      @configure-project="(runtime, event, project) => emit('configureProject', runtime, event, project)" />
+      @configure-project="(runtime, event, project) => emit('configureProject', runtime, event, project)"
+      @manage-extension="(runtime, event, project, name) => emit('manageExtension', runtime, event, project, name)" />
     <PhpSiteConfirmDialog v-if="pending" :site="pending.plan.site" :server-id="pending.plan.serverId" :running="confirmingServer"
       :runtime="runtimeFor(pending.plan.site)" :version-ini="pending.action === 'remove' ? null : plannedVersionIni"
       :action="pending.action" :restart-needed="confirmRestartNeeded" :busy="busy" :error="applyError"

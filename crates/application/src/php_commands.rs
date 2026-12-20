@@ -20,13 +20,15 @@ impl ChangeAction {
     }
 }
 
-pub(super) fn command_name(runtime: &RuntimeRecord) -> Result<String, ApplicationError> {
+fn command_names(runtime: &RuntimeRecord) -> Result<(String, Option<String>), ApplicationError> {
     let mut parts = runtime.version.as_deref().unwrap_or_default().split('.');
     let mut number = || parts.next().and_then(|part| part.parse::<u32>().ok());
     match (number(), number(), number(), parts.next()) {
-        (Some(major @ 5..=8), Some(minor @ 0..=9), Some(_), None) => {
-            Ok(format!("php{major}{minor}"))
-        }
+        (Some(major @ 5..=8), Some(minor @ 0..=9), Some(patch), None) => Ok((
+            format!("php{major}{minor}"),
+            // The bundled Composer 2.11.4 requires PHP 7.2.5 or newer.
+            ((major, minor, patch) >= (7, 2, 5)).then(|| format!("composer{major}{minor}")),
+        )),
         _ => Err(ApplicationError::UnsupportedChangeAction),
     }
 }
@@ -63,8 +65,20 @@ impl PhpCommandChange {
         {
             return Err(ApplicationError::UnsupportedChangeAction);
         }
-        let command = command_name(target)?;
+        let (command, composer) = command_names(target)?;
         let previous_default_id = snapshot.path_lease.runtime_id.clone();
+        if request.action == ChangeAction::Disable {
+            let mut bindings = published_bindings(snapshot);
+            bindings.retain(|_, bound| bound != id);
+            return Ok(Self {
+                command,
+                replaced_runtime_id: None,
+                previous_default_id,
+                default_id: bindings.get("php").cloned(),
+                bindings,
+                path_hash: hash_path_entries(path),
+            });
+        }
         let mut default_id = previous_default_id.clone();
         let mut bindings = BTreeMap::new();
         let mut replaced_runtime_id = None;
@@ -78,8 +92,8 @@ impl PhpCommandChange {
             if runtime.id == *id {
                 continue;
             }
-            let name = command_name(runtime)?;
-            if name == command && request.action != ChangeAction::Disable {
+            let (name, composer) = command_names(runtime)?;
+            if name == command {
                 replaced_runtime_id = Some(runtime.id.clone());
                 if previous_default_id.as_ref() == Some(&runtime.id) {
                     default_id = Some(id.clone());
@@ -89,25 +103,27 @@ impl PhpCommandChange {
             if bindings.insert(name, runtime.id.clone()).is_some() {
                 return Err(ApplicationError::InvalidActivationTransition);
             }
+            bindings.extend(composer.map(|name| (name, runtime.id.clone())));
         }
-        if request.action == ChangeAction::Disable {
-            if previous_default_id.as_ref() == Some(id) {
-                default_id = None;
-            }
-        } else {
-            bindings.insert(command.clone(), id.clone());
-            if !had_active
-                || matches!(
-                    request.action,
-                    ChangeAction::Switch | ChangeAction::SetDefault
-                )
-            {
-                default_id = Some(id.clone());
-            }
+        bindings.insert(command.clone(), id.clone());
+        bindings.extend(composer.map(|name| (name, id.clone())));
+        if !had_active
+            || matches!(
+                request.action,
+                ChangeAction::Switch | ChangeAction::SetDefault
+            )
+        {
+            default_id = Some(id.clone());
         }
         if let Some(default) = &default_id {
             if !bindings.values().any(|value| value == default) {
                 return Err(ApplicationError::StateChanged);
+            }
+            if bindings
+                .iter()
+                .any(|(name, id)| name.starts_with("composer") && id == default)
+            {
+                bindings.insert("composer".into(), default.clone());
             }
             bindings.insert("php".into(), default.clone());
         }
@@ -122,17 +138,22 @@ impl PhpCommandChange {
     }
 }
 
-pub(super) fn targets(
-    snapshot: &EnvironmentSnapshot,
-) -> Result<BTreeMap<String, PathBuf>, ApplicationError> {
-    let mut commands = snapshot.path_lease.php_commands.clone();
+fn published_bindings(snapshot: &EnvironmentSnapshot) -> BTreeMap<String, RuntimeId> {
+    let lease = &snapshot.path_lease;
+    let mut commands = lease.php_commands.clone();
     // Older installations published only php.exe, even when several records were active.
-    if commands.is_empty() && snapshot.path_lease.enabled {
-        if let Some(id) = snapshot.path_lease.runtime_id.as_ref() {
+    if commands.is_empty() && lease.enabled {
+        if let Some(id) = &lease.runtime_id {
             commands.insert("php".to_owned(), id.clone());
         }
     }
     commands
+}
+
+pub(super) fn targets(
+    snapshot: &EnvironmentSnapshot,
+) -> Result<BTreeMap<String, PathBuf>, ApplicationError> {
+    published_bindings(snapshot)
         .into_iter()
         .map(|(name, id)| {
             let runtime = snapshot

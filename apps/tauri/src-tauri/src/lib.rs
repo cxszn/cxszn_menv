@@ -9,6 +9,8 @@ mod cli_confirmation;
 #[cfg(all(test, windows))]
 mod cli_confirmation_tests;
 #[cfg(all(test, windows))]
+mod imagick_live_tests;
+#[cfg(all(test, windows))]
 mod native_confirmation_tests;
 #[cfg(windows)]
 mod php_install_plan;
@@ -24,6 +26,10 @@ use php_install_plan::{
 mod local_ini_live_tests;
 #[cfg(windows)]
 mod php_catalog_inventory;
+#[cfg(all(test, windows))]
+mod php_extension_live_tests;
+#[cfg(windows)]
+mod php_extensions;
 #[cfg(windows)]
 mod php_files;
 #[cfg(windows)]
@@ -641,6 +647,7 @@ fn plan_php_path_registration(
             ini_save: None,
             php_commands: None,
             php_upgrade: None,
+            php_extension: None,
             php_site: None,
             php_files: None,
         };
@@ -1066,6 +1073,7 @@ fn plan_php_install(
             ini_save: None,
             php_commands: None,
             php_upgrade: None,
+            php_extension: None,
             php_site: None,
             php_files: Some(cxszn_menv_core::application::PhpFileChange::install(
                 spec.managed_directory.to_string_lossy().into_owned(),
@@ -1220,7 +1228,10 @@ fn plan_environment_change(
     request: ChangeRequest,
 ) -> Envelope<ChangePlan> {
     let result = (|| {
-        if request.action == ChangeAction::SaveIni {
+        if matches!(
+            request.action,
+            ChangeAction::SaveIni | ChangeAction::ManagePhpExtension
+        ) {
             return Err(ApplicationError::UnsupportedChangeAction);
         }
         #[cfg(windows)]
@@ -1249,7 +1260,7 @@ fn apply_environment_change(
 ) -> Envelope<OperationReceipt> {
     if matches!(
         plan.request.action,
-        ChangeAction::BackupIni | ChangeAction::SaveIni
+        ChangeAction::BackupIni | ChangeAction::SaveIni | ChangeAction::ManagePhpExtension
     ) {
         return Envelope::failure(ApplicationError::UnsupportedChangeAction);
     }
@@ -1313,6 +1324,7 @@ fn issue_confirmation_token(
             ChangeAction::SaveIni => state
                 .service
                 .validate_php_ini_save_plan(&plan, planned_ini_store(&state, &plan)?.as_ref())?,
+            ChangeAction::ManagePhpExtension => php_extensions::validate_approval(&state, &plan)?,
             ChangeAction::Migrate | ChangeAction::Uninstall => {
                 php_files::validate_file_approval(&state, &plan)?;
             }
@@ -1650,6 +1662,7 @@ fn validate_native_plan_payload(
             plan.request.action,
             ChangeAction::Install
                 | ChangeAction::Register
+                | ChangeAction::ManagePhpExtension
                 | ChangeAction::Upgrade
                 | ChangeAction::Rollback
                 | ChangeAction::Migrate
@@ -1847,6 +1860,10 @@ pub fn run() {
             plan_php_path_registration,
             apply_php_path_registration,
             read_php_ini,
+            php_extensions::list_php_extensions,
+            php_extensions::plan_php_extension,
+            php_extensions::apply_php_extension,
+            php_extensions::check_php_site_extensions,
             open_php_ini_directory,
             plan_php_ini_save,
             apply_php_ini_save,
@@ -2167,6 +2184,7 @@ fn make_cli_register_plan(
         ini_save: None,
         php_commands: None,
         php_upgrade: None,
+        php_extension: None,
         php_site: None,
         php_files: None,
     };
@@ -2535,6 +2553,7 @@ mod tests {
             ini_save: None,
             php_commands: None,
             php_upgrade: None,
+            php_extension: None,
             php_site: None,
             php_files: None,
         };
@@ -2602,6 +2621,7 @@ mod tests {
                 ini_save: None,
                 php_commands: None,
                 php_upgrade: None,
+                php_extension: None,
                 php_site: None,
                 php_files: Some(cxszn_menv_core::application::PhpFileChange::install(
                     spec.managed_directory.to_string_lossy().into_owned(),
@@ -2699,6 +2719,7 @@ mod tests {
             ini_save: None,
             php_commands: None,
             php_upgrade: None,
+            php_extension: None,
             php_site: None,
             php_files: None,
         };
@@ -2804,6 +2825,7 @@ mod tests {
             ini_save: None,
             php_commands: None,
             php_upgrade: None,
+            php_extension: None,
             php_site: None,
             php_files: None,
         };

@@ -1,6 +1,11 @@
 {
   "valid": { "runtimeId": "php-83" },
   "variants": [
+    { "name": "list PHP extensions without loading php.ini", "set": { "checkLoaded": false } },
+    { "name": "list PHP extensions using project php.ini", "set": {
+      "checkLoaded": true, "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public" }
+    } },
+    { "name": "list PHP extensions with an explicit null project", "set": { "checkLoaded": true, "project": null } },
     { "name": "read project ini", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "web/public" } } },
     { "name": "create project ini from template", "set": {
       "idempotencyKey": "sample-project-ini", "sourcePath": null, "sourceSha256": null, "content": "memory_limit = 128M",
@@ -38,6 +43,11 @@
     } }
   ],
   "invalid": [
+    { "name": "extension load check must be a boolean", "variant": "list PHP extensions without loading php.ini", "set": { "checkLoaded": "false" } },
+    { "name": "extension load check cannot name an arbitrary ini file", "variant": "list PHP extensions without loading php.ini", "set": { "iniPath": "C:\\Other\\php.ini" } },
+    { "name": "extension project input cannot name an arbitrary ini file", "variant": "list PHP extensions using project php.ini", "set": {
+      "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "iniPath": "C:\\Other\\php.ini" }
+    } },
     { "name": "caller-supplied directory", "set": { "path": "D:\\Other" } },
     { "name": "project does not name its target path", "set": { "project": { "projectRoot": "C:\\Sites\\demo", "runDirectory": "public", "targetPath": "C:\\Other\\php.ini" } } },
     { "name": "project root must be absolute", "set": { "project": { "projectRoot": "Sites\\demo", "runDirectory": "public" } } },

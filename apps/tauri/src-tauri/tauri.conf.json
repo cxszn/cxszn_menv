@@ -7,6 +7,10 @@
     "beforeDevCommand": "pnpm --dir ../desktop dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "pnpm --dir ../desktop build",
+    "beforeBundleCommand": {
+      "script": "node scripts/catalog/prepare-composer.mjs --verify",
+      "cwd": "../../.."
+    },
     "frontendDist": "../../desktop/dist"
   },
   "app": {

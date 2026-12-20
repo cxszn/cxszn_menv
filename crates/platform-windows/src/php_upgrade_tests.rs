@@ -72,6 +72,158 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn preview_classifies_unmanaged_dlls_and_blocks_an_enabled_one_before_download() {
+    let f = Fixture::new();
+    let ext = Path::new(&f.source.root_path).join("ext");
+    write(&ext.join("php_CURL.dll"), b"bundled");
+    write(&ext.join("php_dl_test.dll"), b"bundled");
+    write(&ext.join("php_zend_test.dll"), b"bundled");
+    write(&ext.join("php_redis.dll"), b"unmanaged");
+    write(&ext.join("php_xdebug.dll"), b"unmanaged");
+    write(&f.ini, ";extension=redis\nzend_extension=xdebug");
+    let plan = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    let items = &plan.extension_migrations;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].dll_name, "php_redis.dll");
+    assert_eq!(items[0].action, PhpExtensionMigrationAction::KeepSource);
+    assert!(!items[0].enabled);
+    assert_eq!(items[1].dll_name, "php_xdebug.dll");
+    assert_eq!(items[1].action, PhpExtensionMigrationAction::Block);
+    assert!(items[1].enabled && items[1].reason.contains("停用"));
+    let error = f
+        .store
+        .apply(&f.source, None, &plan, PLAN, &mut |_| panic!("blocked"))
+        .unwrap_err();
+    assert!(error.to_string().contains("xdebug"));
+    assert!(!f.dest.exists());
+    assert_eq!(fs::read(ext.join("php_redis.dll")).unwrap(), b"unmanaged");
+}
+
+#[test]
+fn existing_targets_plan_their_own_dlls_without_copying_either_direction() {
+    let f = Fixture::new();
+    let target = installed(&f.dest, "8.3.38");
+    let source_dll = Path::new(&f.source.root_path).join(r"ext\php_redis.dll");
+    let target_dll = f.dest.join(r"ext\php_xdebug.dll");
+    write(&source_dll, b"original redis");
+    write(&target_dll, b"original xdebug");
+    for (source, previous, artifact, dll) in [
+        (&f.source, &target, Some(ARTIFACT), "php_xdebug.dll"),
+        (&target, &f.source, None, "php_redis.dll"),
+    ] {
+        let plan = f.store.inspect(source, artifact, Some(previous)).unwrap();
+        let items = &plan.extension_migrations;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].dll_name, dll);
+        assert_eq!(items[0].action, PhpExtensionMigrationAction::ReuseTarget);
+        assert!(f
+            .store
+            .apply(source, Some(previous), &plan, PLAN, &mut |_| panic!(
+                "invalid exe"
+            ))
+            .is_err());
+    }
+    assert_eq!(fs::read(source_dll).unwrap(), b"original redis");
+    assert_eq!(fs::read(target_dll).unwrap(), b"original xdebug");
+}
+
+#[test]
+fn signed_build_migration_preserves_disabled_modules_and_rejects_incompatible_enabled_ones() {
+    use crate::php_extension_catalog::list_php_extensions;
+    use PhpExtensionMigrationAction::*;
+    let f = Fixture::new();
+    let (_, mut spec) = f.store.latest(&f.source, "8.3.35", ARTIFACT).unwrap();
+    let catalog = list_php_extensions().unwrap();
+    let redis = catalog
+        .iter()
+        .find(|a| a.name == "redis" && a.matches("8.3", "nts", "x64", "vs16"))
+        .unwrap();
+    let disabled = Config::default();
+    let enabled = prepare_ini("extension=redis", r"C:\old", r"C:\new", true).unwrap();
+    let wrong = prepare_ini("zend_extension=redis", r"C:\old", r"C:\new", true).unwrap();
+    let plan = |config: &Config, fresh: Option<(&str, &PhpArtifactInstallSpec)>| {
+        extensions::classify("redis", config, Some(redis), fresh)
+    };
+    let item = plan(&disabled, Some(("8.3.38", &spec)));
+    assert_eq!(item.action, Migrate);
+    assert!(!item.enabled);
+    assert_eq!(item.artifact_id.as_ref(), Some(&redis.artifact_id));
+    assert_eq!(plan(&enabled, Some(("8.3.38", &spec))).action, Migrate);
+    assert_eq!(plan(&enabled, None).action, ReuseTarget);
+    assert_eq!(plan(&wrong, Some(("8.3.38", &spec))).action, Block);
+    assert_eq!(plan(&enabled, Some(("8.4.29", &spec))).action, Block);
+    spec.file_name = spec.file_name.replace("vs16", "vs17");
+    assert_eq!(plan(&disabled, Some(("8.3.38", &spec))).action, KeepSource);
+    assert_eq!(plan(&enabled, Some(("8.3.38", &spec))).action, Block);
+    spec.file_name = "php-8.3.38-Win32-vs16-x64.zip".into();
+    assert_eq!(plan(&enabled, Some(("8.3.38", &spec))).action, Block);
+    spec.file_name = "php-8.3.38-nts-Win32-vs16-x86.zip".into();
+    assert_eq!(plan(&enabled, Some(("8.3.38", &spec))).action, Block);
+}
+
+#[test]
+fn a_bundled_name_never_allows_an_external_dll_or_collapses_a_second_prefix() {
+    let f = Fixture::new();
+    let ext = Path::new(&f.source.root_path).join("ext");
+    write(&ext.join("php_php_curl.dll"), b"unmanaged");
+    write(&f.ini, r"extension=C:\external\php_curl.dll");
+    let preview = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    let items = &preview.extension_migrations;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].action, PhpExtensionMigrationAction::Block);
+    assert_eq!(items[1].dll_name, "php_php_curl.dll");
+    assert_eq!(items[1].action, PhpExtensionMigrationAction::KeepSource);
+}
+
+#[test]
+fn published_dll_must_still_match_its_receipt_before_the_final_probe() {
+    let f = Fixture::new();
+    let mut binding = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    binding
+        .extension_migrations
+        .push(cxszn_menv_domain::PhpExtensionMigration {
+            dll_name: "php_redis.dll".into(),
+            artifact_id: Some("php_redis-6.3.0-8.3-nts-vs16-x64".into()),
+            enabled: false,
+            action: PhpExtensionMigrationAction::Migrate,
+            reason: "测试".into(),
+        });
+    installed(&f.dest, "8.3.38");
+    write(
+        &f.dest.join(r"ext\php_redis.dll"),
+        b"changed after first verification",
+    );
+    let error = verify(&binding, &f.source.thread_safety, None, &Config::default()).unwrap_err();
+    assert!(error.to_string().contains("php_redis.dll"), "{error}");
+}
+
+#[test]
+fn change_to_source_dll_during_a_new_install_rolls_back_only_the_new_target() {
+    let f = Fixture::new();
+    let dll = Path::new(&f.source.root_path).join(r"ext\php_custom.dll");
+    write(&dll, b"original");
+    write(&f.ini, "memory_limit=128M");
+    let preview = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    let target = installed(&f.dest, "8.3.38");
+    write(&f.dest.join("php.ini"), "memory_limit=128M");
+    let identity = entry_identity(&f.dest, Access::Inspect).unwrap();
+    let result = f.store.finish_new(
+        &f.source,
+        &preview,
+        &identity,
+        b"memory_limit=128M",
+        |_, _| {
+            write(&dll, b"edited while staging");
+            Ok(target)
+        },
+        &mut |_| panic!("stale DLL inventory was committed"),
+    );
+    assert!(result.is_err());
+    assert!(!f.dest.exists());
+    assert_eq!(fs::read(dll).unwrap(), b"edited while staging");
+}
+
+#[test]
 fn preview_checks_signed_patch_build_and_fixed_layout_without_writes() {
     let f = Fixture::new();
     let preview = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
@@ -158,6 +310,174 @@ fn inherited_ini_moves_internal_paths_preserves_comments_and_blocks_external_dll
     assert_eq!(config.text, "; note\r\nextension_dir = \"C:\\new server\\ext\" ; keep\r\nmemory_limit=384M\r\nzend_extension='C:\\new server\\ext\\php_opcache.dll'\r\nextension=C:\\external\\php_redis.dll\r\n");
     assert_eq!(config.external, ["redis"]);
     assert!(config.blocked.contains(&"redis".to_string()));
+}
+
+#[test]
+fn inherited_ini_moves_only_the_private_imagick_dll_and_keeps_the_extension_root() {
+    for value in [
+        r"'C:\old\ext\menv-imagick\php_imagick.dll'",
+        r"ext/menv-imagick/php_imagick.dll",
+        r".\ext\menv-imagick\php_imagick.dll",
+    ] {
+        let config = prepare_ini(
+            &format!(
+                "extension_dir=ext ; bundled\r\nextension={value} ; signed\r\nextension=curl\r\n"
+            ),
+            r"C:\old",
+            r"C:\new server",
+            true,
+        )
+        .unwrap();
+        assert_eq!(config.names(), ["curl", "imagick"]);
+        assert_eq!(config.external, ["imagick"]);
+        assert!(config.blocked.is_empty(), "{value}: {:?}", config.blocked);
+        assert_eq!(
+            config.text,
+            "extension_dir=\"C:\\new server\\ext\" ; bundled\r\nextension=\"C:\\new server\\ext\\menv-imagick\\php_imagick.dll\" ; signed\r\nextension=curl\r\n"
+        );
+    }
+    for value in [
+        r"imagick",
+        r"C:\old\ext\php_imagick.dll",
+        r"C:\other\ext\menv-imagick\php_imagick.dll",
+        r"C:\new\ext\menv-imagick\php_imagick.dll",
+        r"ext\extra\..\menv-imagick\php_imagick.dll",
+    ] {
+        let config =
+            prepare_ini(&format!("extension={value}"), r"C:\old", r"C:\new", true).unwrap();
+        assert_eq!(config.blocked, ["imagick"], "{value}");
+    }
+}
+
+#[test]
+fn imagick_inheritance_uses_the_single_managed_variable_for_non_ascii_paths() {
+    let variable = r#"extension="${MENV_IMAGICK_DIR}\php_imagick.dll""#;
+    for input in [
+        variable,
+        r#"extension="C:\旧版\ext\menv-imagick\php_imagick.dll""#,
+    ] {
+        let config = prepare_ini(input, r"C:\旧版", r"C:\新版", true).unwrap();
+        assert!(config.blocked.is_empty());
+        assert!(config.text.ends_with(variable));
+        let read_back = prepare_ini(&config.text, r"C:\新版", r"C:\新版", false).unwrap();
+        assert!(read_back.blocked.is_empty());
+        assert_eq!(read_back.text, config.text);
+        let ascii = prepare_ini(input, r"C:\旧版", r"C:\new", true).unwrap();
+        assert!(ascii
+            .text
+            .ends_with(r#"extension="C:\new\ext\menv-imagick\php_imagick.dll""#));
+    }
+    for (input, module) in [
+        (r#"extension="${OTHER_DIR}\php_imagick.dll""#, "imagick"),
+        (r#"extension="${MENV_IMAGICK_DIR}\php_redis.dll""#, "redis"),
+        (
+            r#"extension="${menv_imagick_dir}\php_imagick.dll""#,
+            "imagick",
+        ),
+        (
+            r#"extension="${MENV_IMAGICK_DIR}/php_imagick.dll""#,
+            "imagick",
+        ),
+        (
+            r#"extension="\${MENV_IMAGICK_DIR}\php_imagick.dll""#,
+            "imagick",
+        ),
+        (
+            r#"extension='${MENV_IMAGICK_DIR}\php_imagick.dll'"#,
+            "imagick",
+        ),
+    ] {
+        let config = prepare_ini(input, r"C:\旧版", r"C:\新版", true).unwrap();
+        assert_eq!(config.blocked, [module], "{input}");
+    }
+}
+
+#[test]
+fn a_custom_extension_dir_does_not_override_an_absolute_managed_imagick_path() {
+    let ini = "extension_dir=plugins\nextension=curl\nextension=C:\\old\\ext\\menv-imagick\\php_imagick.dll";
+    let inherited = prepare_ini(ini, r"C:\old", r"C:\new", true).unwrap();
+    assert_eq!(inherited.blocked, ["curl"]);
+    assert_eq!(inherited.external, ["curl", "imagick"]);
+    assert_eq!(inherited.text, "extension_dir=plugins\nextension=curl\nextension=\"C:\\new\\ext\\menv-imagick\\php_imagick.dll\"");
+    let relative = prepare_ini(
+        "extension_dir=plugins\nextension=ext/menv-imagick/php_imagick.dll",
+        r"C:\old",
+        r"C:\new",
+        true,
+    )
+    .unwrap();
+    assert_eq!(relative.blocked, ["imagick"]);
+}
+
+#[test]
+fn signed_imagick_migration_preserves_activation_and_reuses_existing_target_config() {
+    use crate::php_extension_catalog::list_php_extensions;
+    use PhpExtensionMigrationAction::*;
+    let f = Fixture::new();
+    let (_, spec) = f.store.latest(&f.source, "8.3.35", ARTIFACT).unwrap();
+    let catalog = list_php_extensions().unwrap();
+    let artifact = catalog
+        .iter()
+        .find(|a| a.name == "imagick" && a.matches("8.3", "nts", "x64", "vs16"))
+        .unwrap();
+    let classify =
+        |config: &Config, fresh| extensions::classify("imagick", config, Some(artifact), fresh);
+    let fresh = Some(("8.3.38", &spec));
+    let from = r"C:\old";
+    let to = r"C:\new";
+    for (directive, enabled) in [
+        (r"extension=ext\menv-imagick\php_imagick.dll", true),
+        (r";extension=ext\menv-imagick\php_imagick.dll", false),
+    ] {
+        let config = prepare_ini(directive, from, to, true).unwrap();
+        let migration = classify(&config, fresh);
+        assert_eq!(migration.action, Migrate);
+        assert_eq!(migration.enabled, enabled);
+        assert_eq!(migration.artifact_id.as_ref(), Some(&artifact.artifact_id));
+        assert!(migration.reason.contains("27 个 DLL") && migration.reason.contains("143 个"));
+        assert!(
+            migration.reason.contains(r"ext\menv-imagick") && migration.reason.contains("不覆盖")
+        );
+        for target in [from, to] {
+            let target_config = prepare_ini(directive, from, target, false).unwrap();
+            let reuse = classify(&target_config, None);
+            assert_eq!(reuse.action, ReuseTarget);
+            assert_eq!(reuse.enabled, enabled);
+            assert_eq!(target_config.text, directive);
+        }
+    }
+    for ini in [
+        r"extension=php_imagick.dll",
+        r"zend_extension=ext\menv-imagick\php_imagick.dll",
+    ] {
+        let config = prepare_ini(ini, from, to, true).unwrap();
+        assert_eq!(classify(&config, fresh).action, Block);
+    }
+}
+
+#[test]
+fn unowned_imagick_directory_is_never_migrated_or_loaded_as_managed() {
+    use PhpExtensionMigrationAction::*;
+    let f = Fixture::new();
+    let directory = Path::new(&f.source.root_path).join(r"ext\menv-imagick");
+    let external = directory.join("unknown.dll");
+    write(&external, b"not ours");
+    let disabled = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    assert_eq!(disabled.extension_migrations.len(), 1);
+    assert_eq!(disabled.extension_migrations[0].dll_name, "php_imagick.dll");
+    assert_eq!(disabled.extension_migrations[0].action, KeepSource);
+    assert!(!disabled.extension_migrations[0].enabled);
+    assert_eq!(disabled.extension_migrations[0].artifact_id, None);
+    write(&f.ini, r"extension=ext\menv-imagick\php_imagick.dll");
+    let enabled = f.store.inspect(&f.source, Some(ARTIFACT), None).unwrap();
+    assert_eq!(enabled.extension_migrations[0].action, Block);
+    assert!(enabled.extension_migrations[0].enabled);
+    assert!(f
+        .store
+        .apply(&f.source, None, &enabled, PLAN, &mut |_| panic!("unowned"))
+        .is_err());
+    assert!(!f.dest.exists());
+    assert_eq!(fs::read(&external).unwrap(), b"not ours");
 }
 
 #[test]

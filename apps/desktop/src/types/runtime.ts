@@ -125,6 +125,15 @@ export interface PhpUpgradeBinding {
   configIdentity: string;
   extensions: string[];
   externalExtensions: string[];
+  extensionMigrations?: PhpExtensionMigration[];
+}
+
+export interface PhpExtensionMigration {
+  dllName: string;
+  artifactId: string | null;
+  enabled: boolean;
+  action: 'migrate' | 'keep-source' | 'reuse-target' | 'block';
+  reason: string;
 }
 
 export interface PhpUpgradePlan {
@@ -151,6 +160,51 @@ export interface PhpCommandChange {
 export interface PhpIniProject {
   projectRoot: string;
   runDirectory: string;
+}
+
+export type PhpExtensionAction = 'install' | 'upgrade' | 'uninstall';
+
+export interface PhpExtensionOption {
+  name: string;
+  fileName: string;
+  installed: string | null;
+  installedArtifactId: string | null;
+  available: string | null;
+  artifactId: string | null;
+  canUpgrade: boolean;
+  reason: string | null;
+}
+
+export interface PhpExtensionReport {
+  builtIn: Record<string, string>;
+  bundled: string[];
+  loaded: Record<string, string> | null;
+  iniPath: string | null;
+  hadStartupDiagnostics: boolean;
+  options: PhpExtensionOption[];
+  warnings: string[];
+}
+
+export interface PhpExtensionBinding {
+  action: PhpExtensionAction;
+  artifactId: string;
+  name: string;
+  version: string;
+  previousVersion: string | null;
+  dllPath: string;
+  phpBuild: string;
+  sourceIdentity: string;
+  sha256: string;
+  size: number;
+  manual: boolean;
+  runtimeFileCount?: number;
+  rootFileCount?: number;
+  bundleSha256?: string;
+}
+
+export interface PhpExtensionPlan {
+  planId: string;
+  phpExtension: PhpExtensionBinding;
 }
 
 export interface PhpIniResult {
@@ -231,6 +285,23 @@ export interface PhpSiteInspection {
   portProblem: string | null;
   iniProblem: string | null;
   canCreateProjectIni?: boolean;
+}
+
+export type PhpSiteExtensionStatus = 'satisfied' | 'missing' | 'versionMismatch' | 'needsReview';
+
+export interface PhpSiteExtensionRequirement {
+  extension: string;
+  constraint: string;
+  source: string;
+  devOnly: boolean;
+  installedVersion: string | null;
+  status: PhpSiteExtensionStatus;
+}
+
+export interface PhpSiteExtensionReport {
+  iniPath: string | null;
+  requirements: PhpSiteExtensionRequirement[];
+  warnings: string[];
 }
 
 export interface PhpSite {
@@ -325,10 +396,14 @@ export interface RuntimeService {
   applyPhpIniSave(planId: string): Promise<PhpIniSaveResult>;
   cancelPhpIniSave(planId: string): void;
   readPhpIni(runtimeId: string, project?: PhpIniProject): Promise<PhpIniResult>;
+  listPhpExtensions(runtimeId: string, checkLoaded: boolean, project?: PhpIniProject | null): Promise<PhpExtensionReport>;
+  planPhpExtension(runtimeId: string, action: PhpExtensionAction, artifactId: string, externalConfirmed: boolean): Promise<PhpExtensionPlan>;
+  applyPhpExtension(planId: string): Promise<void>;
   openPhpIniDirectory(runtimeId: string): Promise<void>;
   choosePhpDocroot(): Promise<string | null>;
   choosePhpSiteIni(): Promise<string | null>;
   inspectPhpSiteProject(input: PhpSiteInspectionInput): Promise<PhpSiteInspection>;
+  checkPhpSiteExtensions(input: PhpSiteInspectionInput): Promise<PhpSiteExtensionReport>;
   listPhpSites(): Promise<PhpSite[]>;
   planPhpSite(draft: PhpSiteDraft | null, siteId: string | null): Promise<PhpSitePlan>;
   applyPhpSite(planId: string): Promise<void>;

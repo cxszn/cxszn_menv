@@ -9,6 +9,8 @@ import type {
   RuntimeService,
   PhpCommandChange,
   PhpFileChange,
+  PhpExtensionBinding,
+  PhpExtensionReport,
   PhpHistoryEntry,
   PhpUpgradeBinding,
   PendingPhpCleanup,
@@ -18,6 +20,7 @@ import type {
   PhpIniSaveResult,
   PhpServerInfo,
   PhpSite,
+  PhpSiteExtensionReport,
   PhpSiteInspection,
   WebServerDiagnostic,
 } from '../types/runtime';
@@ -71,7 +74,7 @@ type RawRuntime = {
 
 type RawOperation = {
   operationId: string;
-  action: PhpHistoryEntry['action'] | 'register' | 'enable' | 'disable' | 'switch' | 'backup-ini' | 'set-default' | 'save-ini' | 'save-site' | 'remove-site';
+  action: PhpHistoryEntry['action'] | 'register' | 'enable' | 'disable' | 'switch' | 'backup-ini' | 'set-default' | 'save-ini' | 'save-site' | 'remove-site' | 'manage-php-extension';
   runtimeId: string;
   previousRuntimeId?: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -97,6 +100,7 @@ type RawPlan = {
   phpCommands?: PhpCommandChange;
   iniSave?: { targetPath: string; contentSha256: string; project?: PhpIniProject | null };
   phpFiles?: PhpFileChange;
+  phpExtension?: PhpExtensionBinding;
   phpUpgrade?: PhpUpgradeBinding;
   phpSite?: { site: PhpSite; serverId: string | null; allowDuplicate: boolean };
 };
@@ -198,6 +202,7 @@ const operationLabels: Record<RawOperation['action'], string> = {
   'set-default': '设为默认 php',
   'save-site': '保存网站',
   'remove-site': '移除网站',
+  'manage-php-extension': '管理扩展',
 };
 
 function activityForOperation(operation: RawOperation, runtime: RuntimeRecord | undefined): ActivityEntry {
@@ -275,6 +280,7 @@ export function createTauriRuntimeService(): RuntimeService {
   const iniSavePlans = new Map<string, { plan: RawPlan; content: string }>();
   const filePlans = new Map<string, RawPlan>();
   const upgradePlans = new Map<string, RawPlan>();
+  const extensionPlans = new Map<string, { plan: RawPlan; confirmationToken?: RawToken }>();
   const sitePlans = new Map<string, { plan: RawPlan; confirmationToken?: RawToken }>();
 
   function rememberInstallPlan(plan: RawPlan, artifact: RuntimeCatalogArtifact): RuntimeInstallPlan {
@@ -545,6 +551,39 @@ export function createTauriRuntimeService(): RuntimeService {
       return call<PhpIniResult>('read_php_ini', project ? { runtimeId, project } : { runtimeId });
     },
 
+    async listPhpExtensions(runtimeId, checkLoaded, project = null) {
+      return call<PhpExtensionReport>('list_php_extensions', { runtimeId, checkLoaded, project });
+    },
+
+    async planPhpExtension(runtimeId, action, artifactId, externalConfirmed) {
+      const plan = await call<RawPlan>('plan_php_extension', {
+        runtimeId, action, artifactId, externalConfirmed, idempotencyKey: 'desktop-extension-' + crypto.randomUUID(),
+      });
+      const { phpExtension } = plan;
+      if (!plan.planId || plan.request?.action !== 'manage-php-extension' || plan.request.runtimeId !== runtimeId
+        || phpExtension?.action !== action || phpExtension.artifactId !== artifactId
+        || !phpExtension.name || !phpExtension.version || !phpExtension.dllPath || !phpExtension.phpBuild
+        || !phpExtension.sourceIdentity || !phpExtension.sha256 || !Number.isSafeInteger(phpExtension.size) || phpExtension.size < 0
+        || (phpExtension.previousVersion !== null && typeof phpExtension.previousVersion !== 'string')
+        || typeof phpExtension.manual !== 'boolean' || (phpExtension.manual && !externalConfirmed)) {
+        throw new Error('PHP 扩展计划缺少影响范围，请重新生成计划。');
+      }
+      extensionPlans.set(plan.planId, { plan });
+      return structuredClone({ planId: plan.planId, phpExtension });
+    },
+
+    async applyPhpExtension(planId) {
+      const entry = extensionPlans.get(planId);
+      if (!entry) throw new Error('PLAN_REQUIRED');
+      const { plan } = entry;
+      // Reuse approval if the native operation committed before the response was lost.
+      const confirmationToken = entry.confirmationToken ?? await call<RawToken>('issue_confirmation_token', { plan });
+      entry.confirmationToken = confirmationToken;
+      const receipt = await call<{ status: RawOperation['status'] }>('apply_php_extension', { plan, confirmationToken });
+      if (receipt.status !== 'succeeded') throw new Error('PHP 扩展操作未完成。');
+      extensionPlans.delete(planId);
+    },
+
     async openPhpIniDirectory(runtimeId) {
       await call('open_php_ini_directory', { runtimeId });
     },
@@ -559,6 +598,10 @@ export function createTauriRuntimeService(): RuntimeService {
 
     async inspectPhpSiteProject(input) {
       return call<PhpSiteInspection>('inspect_php_site_project', { input });
+    },
+
+    async checkPhpSiteExtensions(input) {
+      return call<PhpSiteExtensionReport>('check_php_site_extensions', { input });
     },
 
     async listPhpSites() {

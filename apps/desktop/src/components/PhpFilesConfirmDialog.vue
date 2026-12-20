@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { PhpFileAction, PhpFilePlan, PhpManualRemoval, PhpSite, RuntimeRecord } from '../types/runtime';
+import { composerCommandEffects } from '../services/environmentPresentation';
 
 const props = defineProps<{
   runtime: RuntimeRecord;
   plan: PhpFilePlan | null;
   action: PhpFileAction;
+  previousBindings?: Record<string, string>;
+  runtimeLabels?: Record<string, string>;
   cleanup?: boolean;
   manualRemoval?: PhpManualRemoval | undefined;
   loading?: boolean;
@@ -26,6 +29,9 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const cancelButton = ref<HTMLButtonElement | null>(null);
 const approvedPermanentDeletion = ref(false);
 const deleting = computed(() => props.manualRemoval === 'delete-directory');
+const composerEffects = computed(() => composerCommandEffects(
+  props.previousBindings ?? {}, props.plan?.phpCommands?.bindings, props.runtimeLabels ?? {}, `PHP ${props.runtime.version}`,
+));
 const planMatches = computed(() => Boolean(props.plan && props.plan.phpFiles.manualRemoval === props.manualRemoval));
 const canConfirm = computed(() => planMatches.value && !props.busy && !props.loading && !props.stale
   && (props.cleanup || props.action === 'migrate' || (Array.isArray(props.plan?.phpFiles.processes)
@@ -120,6 +126,7 @@ function keepTabFocus(event: KeyboardEvent) {
         </template>
       </div>
       <div v-if="!cleanup && plan && planMatches" class="dialog-copy">
+        <p v-for="effect in composerEffects" :key="effect">{{ effect }}</p>
         <p v-if="!plan.phpFiles.backupPaths.length">历史备份会保留。</p>
         <p>网站目录和文件会保留。<template v-if="savedSites?.length">{{ action === 'migrate' ? '已保存网站的 PHP 绑定将同步到迁移后的目录。' : '关联的已保存网站配置会保留，PHP 绑定将失效。可在网站管理中重新选择 PHP。' }}</template></p>
         <template v-if="savedSites?.length">

@@ -436,7 +436,7 @@ pub fn retire_legacy_ini(
     Ok(())
 }
 
-fn rename_ini_file(file: &fs::File, destination: &Path) -> Result<(), PortError> {
+pub(crate) fn rename_ini_file(file: &fs::File, destination: &Path) -> Result<(), PortError> {
     let parent = destination
         .parent()
         .expect("validated PHP configuration directory");

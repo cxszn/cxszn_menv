@@ -9,6 +9,7 @@ $resolvedInstaller = [System.IO.Path]::GetFullPath($InstallerPath)
 if (-not (Test-Path -LiteralPath $resolvedInstaller -PathType Leaf)) {
     throw "Installer does not exist: $resolvedInstaller"
 }
+$composerPin = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../catalog/manifests/composer-official.json') | ConvertFrom-Json
 
 $installRoot = Join-Path $env:TEMP ('cxszn-menv-installer-smoke-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $installRoot | Out-Null
@@ -19,10 +20,10 @@ $uninstallerPath = Join-Path $installRoot 'uninstall.exe'
 $installedExecutable = Join-Path $installRoot 'bin\cxszn-menv.exe'
 $desktopExecutable = Join-Path $installRoot 'MEnv.exe'
 $installedFiles = @(
-    'MEnv.exe', 'bin\cxszn-menv.exe', 'uninstall.exe',
+    'MEnv.exe', 'bin\cxszn-menv.exe', 'bin\composer.phar', 'uninstall.exe',
     'docs\README.zh-CN.md', 'docs\windows-preview.zh-CN.md', 'docs\THIRD-PARTY-NOTICES.md'
 )
-$legacyFiles = @('cxszn-menv.exe', 'README.zh-CN.md', 'windows-preview.zh-CN.md', 'THIRD-PARTY-NOTICES.md')
+$legacyFiles = @('cxszn-menv.exe', 'composer.phar', 'README.zh-CN.md', 'windows-preview.zh-CN.md', 'THIRD-PARTY-NOTICES.md')
 $userFiles = @('env\php\fixture\keep.txt', 'keep-user.txt', 'bin\keep-user.txt', 'docs\keep-user.txt')
 $userContents = 'installer-smoke fixture'
 $previousLocalAppData = $env:LOCALAPPDATA
@@ -60,6 +61,10 @@ try {
     }
     Assert-ExecutableSubsystem $desktopExecutable 2
     Assert-ExecutableSubsystem $installedExecutable 3
+    $composer = Get-Item -LiteralPath (Join-Path $installRoot 'bin\composer.phar')
+    if ($composer.Length -ne $composerPin.size_bytes -or (Get-FileHash -LiteralPath $composer.FullName).Hash -ine $composerPin.sha256) {
+        throw "The installed Composer PHAR does not match the pinned version $($composerPin.version)."
+    }
     try {
         $env:LOCALAPPDATA = Join-Path $installRoot 'smoke-localappdata'
         $doctor = & $installedExecutable doctor --json 2>$null

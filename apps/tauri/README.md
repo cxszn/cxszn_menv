@@ -10,8 +10,11 @@ Tauri uses the same panel in development and packaging:
 - build: `pnpm --dir ../desktop build`
 - static frontend: `../../desktop/dist`
 
-On a Windows host with Rust/MSVC installed, build the installer with
-`pnpm --dir apps/tauri bundle:windows` from the repository root.
+On a Windows host with Rust/MSVC installed, run `node scripts/catalog/prepare-composer.mjs`
+from the repository root before `pnpm --dir apps/tauri bundle:windows`. The bundle hook
+verifies the prepared PHAR offline. For local Cargo builds, prepare it before building
+to exercise Composer commands. When no cache exists, Cargo compiles without downloading it.
+See [ADR-0028](../../tasks/ADR-0028-composer-commands.md).
 
 Open `MEnv.exe` for the desktop app. In an installed or extracted package,
 the JSON CLI is under `bin`. Both executables resolve the same client root.
@@ -83,6 +86,16 @@ is not automatically available in the TypeScript CLI or MCP tool contract.
 
 CLI 和网站的版本来源优先解析安装目录配置。旧命令绑定须按提示更新，已有 PHP 进程不会切换配置，运行网站须重启。显式 `-n` 和站点 `custom` 独立配置保持原行为。
 
+## PHP 扩展管理
+
+“环境管理”的目标 PHP 行可打开“扩展”。`list_php_extensions` 默认以 `-n` 探测内置模块。界面结合安装目录与签名清单显示随包、第三方和来源未核验的本地 DLL。“检查实际加载”才用所选 PHP 加载保存的 ini。勾选只改草稿，按现有 ini 规则单独确认保存，重启已有进程后生效。
+
+桌面端通过 `plan_php_extension`、`issue_confirmation_token` 和 `apply_php_extension` 管理托管或手动登记的 PHP 扩展文件。计划按 PHP 版本、架构、TS/NTS 和编译器匹配签名构建，每次确认后才应用。手动登记还须先确认外部写入影响。仅扫描到的 PHP 只可查看 DLL。启用须在实际使用的版本或网站独立 ini 中单独勾选并确认。升级和卸载仅处理归属及内容核验通过的文件，卸载前先停用版本及引用该扩展的网站配置并保存。扩展文件操作不主动停止进程。
+
+Imagick 3.8.1 有 Windows PHP 8.3、8.4、8.5 x64 TS/NTS 签名构建。每包 27 个 `CORE_RL_*.dll` 放在所选 `php.exe` 同目录，另外 143 个包内文件和单独的归属记录放入 `ext\menv-imagick`。同名冲突会中止并保留外部原件，安装过程不改用户级或机器级 PATH。Memcached 仍无一键安装入口。
+
+启动时，MEnv 的 PHP、Composer 命令和正常网站入口为所选 PHP 核验已安装的 Imagick 文件，并向对应进程设置 `MENV_IMAGICK_DIR`、`MAGICK_CODER_MODULE_PATH`、`MAGICK_FILTER_MODULE_PATH` 和 `MAGICK_HOME`。非 ASCII 安装路径的 ini 声明使用 `${MENV_IMAGICK_DIR}\php_imagick.dll`。绕过 MEnv 启动 PHP 需自行设置进程环境。旧版已启用的 PHP 需先“更新命令”。保存后重新执行相关 PHP 命令，已有网站需单独重启。清单到期阻止新的文件管理操作，启动时仍核验已安装的 Imagick。详见 [ADR-0029](../../tasks/ADR-0029-php-extension-management.md)。
+
 ## PHP file operations
 
 The desktop derives `env\php\<version>` from the running executable and shows
@@ -104,6 +117,8 @@ key and either a signed artifact ID or the previous runtime ID for rollback.
 The host revalidates the plan at `issue_confirmation_token` and again at
 `apply_php_upgrade`. Removing a previous version requires a separate uninstall
 plan and confirmation. See `tasks/ADR-0020-php-patch-upgrade.md`.
+
+首次升级会在升级计划中列出扩展处理方式，从签名清单重新取得兼容受管构建并验证加载，保留原启用状态。未启用但无法核验或不兼容的 DLL 仅留在原安装目录。已启用的不兼容或无法核验的扩展会阻止操作。已安装的目标和回退版本沿用自己的配置和 DLL，应用升级计划不会覆盖这些文件。
 
 Upgrading, switching or rolling back PHP does not change a saved website's
 installation binding, including stopped websites. File migration updates those
@@ -127,6 +142,8 @@ create websites; 网站管理 → 新增网站 is the sole creation entry. Exter
 configuration diagnostics remain under 环境管理 → 工具.
 
 编辑器分别保存项目根和相对运行目录。`.` 表示项目根，`public` 等相对路径表示实际 Web 目录。`inspect_php_site_project` 只读识别框架、推荐目录、PHP 版本约束、Composer 自动加载文件和运行入口，不执行项目脚本或安装依赖。用户可覆盖推荐目录，原生端仍校验项目边界、敏感文件和受保护目录，拒绝公开 `.env`、`.git`、`composer.json`、`php.ini` 等入口。6000 等浏览器受限端口不可使用。
+
+“手动检查扩展需求”调用 `check_php_site_extensions`，按当前表单的 PHP 和已保存 ini 探测实际加载。它核对 `composer.json` 的 `require`、`require-dev` 及 `composer.lock` 中依赖包声明的 `ext-*` 要求，识别为 Laravel 时同时检查 Laravel 12/13 官方列出的 13 项基础扩展。检查不执行 Composer 或项目脚本。配置修正后可重新检查，已有网站须重启后才会读取修正后的配置。
 
 具体 PHP 安装可以是可用的历史或未启用安装，CLI 默认仅用于新增时预选。新建、编辑和移除仍经过计划、摘要确认和 apply。摘要列出项目根、实际运行目录、PHP、运行模式、配置来源和端口。`list_php_sites` 读取用户级 SQLite 记录，`plan_php_site` 和 `apply_php_site` 处理确认写入。持久化契约见 [ADR-0024](../../tasks/ADR-0024-saved-websites.md)，项目和配置边界见 [ADR-0025](../../tasks/ADR-0025-website-projects.md)。
 

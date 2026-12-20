@@ -8,6 +8,7 @@ const props = defineProps<{
   groups: RuntimeGroup[];
   artifacts: RuntimeCatalogArtifact[];
   commands: Record<string, string>;
+  composerCommands?: Record<string, string[]>;
   defaultId: string | null;
   selectedId: string | null;
   pendingId: string | null;
@@ -61,6 +62,7 @@ function toggleGroup(key: string) {
           :runtime="runtime"
           :selected="selectedId === runtime.id"
           :command="commands[runtime.id]"
+          :composer-commands="composerCommands?.[runtime.id]"
           :is-default="defaultId === runtime.id"
           :busy="pendingId === runtime.id || changingFiles?.runtime.id === runtime.id"
           :file-action="changingFiles?.runtime.id === runtime.id ? changingFiles.action : undefined"

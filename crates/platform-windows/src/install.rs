@@ -249,7 +249,7 @@ pub fn install_php_artifact_for_plan(
     }
     #[cfg(windows)]
     {
-        install_windows(spec, plan_id, None).map(|(artifact, _, _)| artifact)
+        install_windows(spec, plan_id, None, |_| Ok(())).map(|(artifact, _, _)| artifact)
     }
 }
 
@@ -258,9 +258,11 @@ pub(crate) fn install_php_upgrade(
     spec: &PhpArtifactInstallSpec,
     plan_id: &str,
     inherited_ini: Option<&str>,
+    stage_extensions: impl FnOnce(&Path) -> Result<(), InstallError>,
 ) -> Result<(String, Vec<u8>), InstallError> {
     validate_install_spec(spec)?;
-    install_windows(spec, Some(plan_id), inherited_ini).map(|(_, identity, ini)| (identity, ini))
+    install_windows(spec, Some(plan_id), inherited_ini, stage_extensions)
+        .map(|(_, identity, ini)| (identity, ini))
 }
 
 #[cfg(windows)]
@@ -268,6 +270,7 @@ fn install_windows(
     spec: &PhpArtifactInstallSpec,
     plan_id: Option<&str>,
     inherited_ini: Option<&str>,
+    stage_extensions: impl FnOnce(&Path) -> Result<(), InstallError>,
 ) -> Result<(InstalledPhpArtifact, String, Vec<u8>), InstallError> {
     check_php_install_destination(spec)?;
     append_install_journal_for_plan(spec, "planned", None, plan_id)?;
@@ -284,8 +287,9 @@ fn install_windows(
     ));
     fs::create_dir(&stage)
         .map_err(|error| InstallError::Filesystem(format!("create staging directory: {error}")))?;
-    let result = append_install_journal_for_plan(spec, "staged", None, plan_id)
-        .and_then(|_| install_windows_staged(spec, &stage, plan_id, inherited_ini));
+    let result = append_install_journal_for_plan(spec, "staged", None, plan_id).and_then(|_| {
+        install_windows_staged(spec, &stage, plan_id, inherited_ini, stage_extensions)
+    });
     // The managed directory is atomically published outside staging. Remove
     // the operation directory after both success and failure so a later
     // catalog install in the same process cannot inherit stale staging state.
@@ -418,6 +422,7 @@ fn install_windows_staged(
     stage: &Path,
     plan_id: Option<&str>,
     inherited_ini: Option<&str>,
+    stage_extensions: impl FnOnce(&Path) -> Result<(), InstallError>,
 ) -> Result<(InstalledPhpArtifact, String, Vec<u8>), InstallError> {
     append_install_journal_for_plan(spec, "downloading", None, plan_id)?;
     let archive_path = stage.join(&spec.file_name);
@@ -484,7 +489,7 @@ fn install_windows_staged(
     fs::create_dir(&extracted)
         .map_err(|error| InstallError::Filesystem(format!("create extraction root: {error}")))?;
     extract_zip_safely(&archive_path, &extracted)?;
-    let (identity, ini) = publish_extracted(spec, &extracted, inherited_ini)?;
+    let (identity, ini) = publish_extracted(spec, &extracted, inherited_ini, stage_extensions)?;
     let _ = fs::remove_file(&archive_path);
     Ok((
         InstalledPhpArtifact {
@@ -502,6 +507,7 @@ fn publish_extracted(
     spec: &PhpArtifactInstallSpec,
     extracted: &Path,
     inherited_ini: Option<&str>,
+    stage_extensions: impl FnOnce(&Path) -> Result<(), InstallError>,
 ) -> Result<(String, Vec<u8>), InstallError> {
     use crate::php_files::{entry_identity, Access};
     use crate::php_ini::{initialize_ini_template, local_path, read_ini};
@@ -534,6 +540,8 @@ fn publish_extracted(
     File::create_new(target_ini)
         .and_then(|mut file| file.write_all(&ini).and_then(|_| file.sync_all()))
         .map_err(|error| InstallError::Filesystem(format!("initialize php.ini: {error}")))?;
+    // Rollback must include the verified DLLs and their ownership records in the same identity.
+    stage_extensions(extracted)?;
     let identity = entry_identity(extracted, Access::Inspect)
         .map_err(|error| InstallError::Filesystem(error.to_string()))?;
     let managed_parent = spec.managed_directory.parent().ok_or_else(|| {
@@ -790,11 +798,21 @@ mod tests {
             fs::write(extracted.join("php.ini-development"), template).unwrap();
             let occupied = extracted.join("php.ini");
             fs::write(&occupied, b"preserve existing config").unwrap();
-            assert!(publish_extracted(&spec, &extracted, inherited).is_err());
+            assert!(
+                publish_extracted(&spec, &extracted, inherited, |_| panic!("occupied")).is_err()
+            );
             assert_eq!(fs::read(&occupied).unwrap(), b"preserve existing config");
             assert!(!spec.managed_directory.exists());
             fs::remove_file(occupied).unwrap();
-            let (identity, ini) = publish_extracted(&spec, &extracted, inherited).unwrap();
+            let (identity, ini) = publish_extracted(&spec, &extracted, inherited, |stage| {
+                assert!(!spec.managed_directory.exists());
+                if inherited.is_some() {
+                    fs::create_dir(stage.join("ext")).unwrap();
+                    fs::write(stage.join(r"ext\php_redis.dll"), b"verified").unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
             let target = &spec.managed_directory;
             assert_eq!(entry_identity(target, Access::Inspect).unwrap(), identity);
             assert!(!extracted.exists());
@@ -805,6 +823,12 @@ mod tests {
             assert_eq!(fs::read(target.join("php.ini")).unwrap(), ini);
             if let Some(inherited) = inherited {
                 assert_eq!(ini, inherited.as_bytes());
+                assert_eq!(
+                    fs::read(target.join(r"ext\php_redis.dll")).unwrap(),
+                    b"verified"
+                );
+                crate::php_files::remove_created(target, Some(&identity)).unwrap();
+                assert!(!target.exists());
             } else {
                 let extension_dir =
                     format!("extension_dir = \"{}\"\r\n", target.join("ext").display());
@@ -812,6 +836,30 @@ mod tests {
             }
         }
         assert!(!root.join("data").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn failed_staged_extension_check_never_publishes_php() {
+        let root =
+            std::env::temp_dir().join(format!("menv-upgrade-dll-fail-{}", std::process::id()));
+        let spec = crate::catalog::create_client_php_install_spec(
+            &crate::catalog::embedded_php_catalog().unwrap(),
+            "php-8.3.38-nts-x64",
+            &root.join("data"),
+            &root.join("app"),
+        )
+        .unwrap();
+        let extracted = spec.staging_root.join("extracted");
+        fs::create_dir_all(&extracted).unwrap();
+        fs::write(extracted.join("php.exe"), b"fixture").unwrap();
+        let error = publish_extracted(&spec, &extracted, Some(""), |_| {
+            Err(InstallError::Filesystem("extension check failed".into()))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("extension check failed"));
+        assert!(!spec.managed_directory.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

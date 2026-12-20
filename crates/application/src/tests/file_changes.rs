@@ -155,6 +155,66 @@ fn fixture() -> (Orchestrator<TestEnvironmentStore, TestPathStore>, RuntimeId) {
 }
 
 #[test]
+fn disable_and_uninstall_preserve_only_already_published_commands() {
+    for uninstall in [false, true] {
+        for (has_version_commands, unavailable) in [(true, false), (true, true), (false, false)] {
+            let (service, keep) = fixture();
+            let files = Files::default();
+            let mut state = service.store.load().unwrap();
+            let remove = state.runtimes[1].id.clone();
+            for runtime in &mut state.runtimes {
+                runtime.activation = Activation::Active;
+            }
+            if unavailable {
+                state.runtimes[0].version = None;
+                state.runtimes[0].availability = Availability::InvalidPath;
+            }
+            state.path_lease.enabled = true;
+            let (default_id, expected) = if has_version_commands {
+                let expected =
+                    BTreeMap::from([("php".into(), keep.clone()), ("php83".into(), keep.clone())]);
+                state.path_lease.php_commands.clone_from(&expected);
+                state
+                    .path_lease
+                    .php_commands
+                    .insert("php85".into(), remove.clone());
+                state.path_lease.runtime_id = Some(keep.clone());
+                (Some(keep.clone()), expected)
+            } else {
+                state.path_lease.runtime_id = Some(remove.clone());
+                (None, BTreeMap::new())
+            };
+            service.store.save(&state).unwrap();
+            let plan = if uninstall {
+                service.plan_manual_php_removal(
+                    request(ChangeAction::Uninstall, &remove),
+                    ManualPhpRemoval::Unregister,
+                    &files,
+                )
+            } else {
+                service.plan_change(request(ChangeAction::Disable, &remove))
+            }
+            .unwrap();
+            let preview = plan.php_commands.as_ref().unwrap();
+            assert_eq!(preview.bindings, expected);
+            assert_eq!(preview.default_id, default_id);
+            let token = service.issue_confirmation_token(&plan).unwrap();
+            if uninstall {
+                service
+                    .apply_php_files(&plan, Some(&token), &files)
+                    .unwrap();
+            } else {
+                service.apply_change(&plan, Some(&token)).unwrap();
+            }
+            let state = service.store.load().unwrap();
+            assert_eq!(state.path_lease.php_commands, expected);
+            assert_eq!(state.path_lease.runtime_id, default_id);
+            assert_eq!(state.runtimes[0].activation, Activation::Active);
+        }
+    }
+}
+
+#[test]
 fn migrating_active_php83_then_rescanning_keeps_manual_php85_as_default() {
     let (service, id) = fixture();
     let files = Files::default();
@@ -263,6 +323,8 @@ fn migrate_keeps_default_alias_ini_and_backup_lineage_then_uninstall_clears_only
     assert_eq!(migrated.runtimes[0].activation, Activation::Active);
     assert_eq!(migrated.path_lease.runtime_id.as_ref(), Some(&moved_id));
     assert_eq!(migrated.path_lease.php_commands["php83"], moved_id);
+    assert_eq!(migrated.path_lease.php_commands["composer83"], moved_id);
+    assert_eq!(migrated.path_lease.php_commands["composer"], moved_id);
     assert_eq!(migrated.path_lease.php_commands["php85"], other);
     let uninstall = service
         .plan_php_files(request(ChangeAction::Uninstall, &moved_id), &files)
@@ -284,7 +346,10 @@ fn migrate_keeps_default_alias_ini_and_backup_lineage_then_uninstall_clears_only
     assert_eq!(removed.path_lease.runtime_id, None);
     assert_eq!(
         removed.path_lease.php_commands,
-        BTreeMap::from([("php85".into(), other)])
+        BTreeMap::from([
+            ("composer85".into(), other.clone()),
+            ("php85".into(), other)
+        ])
     );
 }
 
@@ -364,7 +429,10 @@ fn manual_removal_is_explicit_preserves_other_commands_and_binds_the_selected_sc
         assert!(scanned.php_sites[0].binding_removed);
         assert_eq!(
             state.path_lease.php_commands,
-            BTreeMap::from([("php83".into(), managed)])
+            BTreeMap::from([
+                ("composer83".into(), managed.clone()),
+                ("php83".into(), managed)
+            ])
         );
         assert_eq!(files.applied.lock().unwrap().len(), 1);
     }

@@ -6,16 +6,20 @@ key or certificate is checked in.
 
 ## Preview EXE and ZIP assets
 
-Commit reviewed sources, build `pnpm --dir apps/tauri bundle:windows`, then run:
+Commit reviewed sources, prepare Composer and build the installer from the repository root:
 
 ```powershell
+node scripts/catalog/prepare-composer.mjs
+pnpm --dir apps/tauri bundle:windows
 pwsh -NoProfile -File scripts/windows/New-PreviewRelease.ps1 `
   -OutputDirectory artifacts/releases/v0.0.2
 ```
 
 The output directory must not exist. The helper collects the version-matched
 NSIS installer and a ZIP with `MEnv.exe` at the root, `bin\cxszn-menv.exe`, the
-Chinese guides and third-party notices under `docs\`, and source-commit metadata.
+official Composer under `bin\composer.phar`, Chinese guides and third-party
+notices under `docs\`, and source-commit metadata. Both packaging entry points
+fail if the pinned Composer cache is missing or fails offline verification.
 It reopens the ZIP and checks every entry's SHA-256. Publish the two assets plus
 SHA256SUMS.txt. The ZIP requires an existing WebView2 Runtime and uses user AppData
 for state.

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import {
-  getPhpIniExtensions, togglePhpIniExtension, updatePhpIniText, validatePhpIni,
+  togglePhpIniExtension, updatePhpIniText, validatePhpIni,
   type PhpIniExtension, type PhpIniValidationResult,
 } from '../services/phpIni';
 import { TauriRuntimeError } from '../services/tauriRuntimeService';
 import type { PhpIniProject, PhpIniResult, RuntimeRecord, RuntimeService } from '../types/runtime';
 import PhpIniConfirmationDialog from './PhpIniBackupConfirmDialog.vue';
+import PhpExtensionsPanel from './PhpExtensionsPanel.vue';
+import { createPhpExtensionManager, phpExtensionRows } from './phpExtensionState';
 import { getPhpIniDifferences, phpIniSaveInput, type IniCreation, type LegacyIniChoice } from './phpIniDrawerState';
 
 type Tab = 'extensions' | 'ini';
@@ -25,11 +27,12 @@ const props = defineProps<{
   service: RuntimeService;
   project?: PhpIniProject | null;
   initialTab?: Tab;
+  initialExtension?: string;
   needsCommandUpdate?: boolean;
 }>();
-const emit = defineEmits<{ close: []; saved: [] }>();
+const emit = defineEmits<{ close: []; saved: []; extensionsChanged: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
-const searchField = ref<HTMLInputElement | null>(null);
+const extensionPanel = ref<InstanceType<typeof PhpExtensionsPanel> | null>(null);
 const editor = ref<HTMLTextAreaElement | null>(null);
 const createActions = ref<HTMLDivElement | null>(null);
 const extensionTab = ref<HTMLButtonElement | null>(null);
@@ -39,8 +42,6 @@ const source = shallowRef<PhpIniResult | null>(null);
 const draft = ref('');
 const baseline = ref('');
 const tab = ref<Tab>(props.initialTab ?? 'extensions');
-const search = ref('');
-const onlyEnabled = ref(false);
 const busy = ref<BusyAction | null>(null);
 const pending = shallowRef<Confirmation | null>(null);
 const validation = shallowRef<PhpIniValidationResult | null>(null);
@@ -52,7 +53,17 @@ const openingDirectory = ref(false);
 const error = ref('');
 const status = ref('');
 const backupPath = ref<string | null>(null);
+const escapeWarning = ref(false);
 let unmounted = false;
+const extensionManager = createPhpExtensionManager({
+  service: props.service, runtime: props.runtime, project: props.project,
+  async changed() {
+    emit('extensionsChanged');
+    const result = await props.service.readPhpIni(props.runtime.id, props.project ?? undefined);
+    if (source.value) source.value = { ...source.value, extensions: result.extensions, extensionDir: result.extensionDir };
+  },
+});
+const interacting = computed(() => Boolean(busy.value || extensionManager.busy || extensionManager.pending));
 
 const version = computed(() => 'PHP ' + props.runtime.version);
 const sourceLabels = { managed: 'MEnv 安装', manual: '手动导入', 'detected-unmanaged': '第三方检测' };
@@ -71,21 +82,15 @@ const saveInput = computed(() => phpIniSaveInput(source.value, {
   draft: draft.value, creating: projectCreate.value ? 'template' : creating.value, external: external.value,
   externalConfirmed: externalConfirmed.value, legacyChoice: legacyChoice.value,
 }));
-const canSave = computed(() => canEdit.value && Boolean(saveInput.value) && !busy.value && !refreshRequired.value);
+const canSave = computed(() => canEdit.value && Boolean(saveInput.value) && !interacting.value && !refreshRequired.value);
 const scopeHint = computed(() => props.project
   ? '仅写入当前项目的 .cxszn_menv\\php.ini。提交到版本库会共享此配置，使用此文件的网站需重启后才会应用更改。'
   : '修改会影响此版本的命令行和使用版本配置的网站。请重启相关网站并重新运行 PHP 命令。');
-const extensions = computed(() => getPhpIniExtensions(draft.value, source.value?.extensions ?? [], source.value?.extensionDir ?? ''));
-const activeCount = computed(() => extensions.value.filter(({ active }) => active).length);
-const filtered = computed(() => {
-  const query = search.value.trim().toLowerCase();
-  return extensions.value.filter((extension) => (!onlyEnabled.value || extension.active)
-    && (extension.name.includes(query) || extension.fileName?.toLowerCase().includes(query)));
-});
+const extensions = computed(() => phpExtensionRows(draft.value, baseline.value, source.value ?? { extensions: [], extensionDir: '' }, extensionManager.report));
 const editorText = computed({
   get: () => draft.value.replace(/\r\n?/g, '\n'),
   set: (text: string) => {
-    if (canEdit.value && !busy.value) editDraft(updatePhpIniText(draft.value, text));
+    if (canEdit.value && !interacting.value) editDraft(updatePhpIniText(draft.value, text));
   },
 });
 
@@ -184,6 +189,8 @@ async function readConfiguration(keepStatus = false) {
     creating.value = null;
     legacyChoice.value = null;
     refreshRequired.value = false;
+    escapeWarning.value = false;
+    await extensionManager.load(false, true);
   } catch (failure) {
     reportError(failure, '读取 PHP 配置失败');
     refreshRequired.value = true;
@@ -212,10 +219,11 @@ function editDraft(text: string) {
   validation.value = null;
   status.value = '';
   backupPath.value = null;
+  escapeWarning.value = false;
 }
 
 function setExtension(extension: PhpIniExtension, enabled: boolean, event?: Event) {
-  if (!canEdit.value || busy.value || !source.value) return;
+  if (!canEdit.value || interacting.value || !source.value) return;
   const updated = togglePhpIniExtension(draft.value, extension, source.value.extensionDir, enabled);
   if (updated !== draft.value) {
     editDraft(updated);
@@ -244,7 +252,7 @@ async function focusDiagnostic(line: number) {
 }
 
 async function planOperation(kind: 'save' | 'backup') {
-  if (!source.value || busy.value || refreshRequired.value) return;
+  if (!source.value || interacting.value || refreshRequired.value) return;
   const handlingLegacy = pending.value?.kind === 'legacy' && kind === 'save';
   if (pending.value && !handlingLegacy) return;
   const input = saveInput.value;
@@ -317,6 +325,7 @@ async function applyConfirmation() {
         : current.mode === 'keep-local' ? '已沿用安装目录的配置，旧配置已归档。'
         : current.mode === 'migrate' ? '已迁移 php.ini，旧配置已归档。'
           : current.mode === 'create' ? '已创建 php.ini。' : '已保存并验证备份。';
+      if (!props.project) status.value += '请重启相关网站并重新运行 PHP 命令。';
       baseline.value = draft.value;
       externalConfirmed.value = false;
       creating.value = null;
@@ -361,18 +370,28 @@ async function createConfiguration(origin: IniCreation) {
 }
 
 function requestClose() {
-  if (pending.value || (busy.value && busy.value !== 'read')) return;
-  if (hasEdits.value) pending.value = { kind: 'discard' };
+  if (pending.value || extensionManager.busy || (busy.value && busy.value !== 'read')) return;
+  if (hasEdits.value || extensionManager.pending) pending.value = { kind: 'discard' };
   else emit('close');
 }
 
+function requestEscape() {
+  if (pending.value || extensionManager.busy || (busy.value && busy.value !== 'read')) return;
+  if (hasEdits.value || extensionManager.pending) {
+    if (!escapeWarning.value) { escapeWarning.value = true; return; }
+    extensionManager.cancel();
+  }
+  emit('close');
+}
+
 function requestReload() {
-  if (busy.value || pending.value) return;
+  if (interacting.value || pending.value) return;
   if (hasEdits.value) pending.value = { kind: 'reload' };
   else void readConfiguration();
 }
 
 function moveTab(event: KeyboardEvent) {
+  if (extensionManager.pending) return;
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
   const next = event.key === 'Home' ? 'extensions'
@@ -384,19 +403,26 @@ function moveTab(event: KeyboardEvent) {
 function handleKeys(event: KeyboardEvent) {
   if (pending.value || event.isComposing) return;
   const key = event.key.toLowerCase();
-  if ((event.ctrlKey || event.metaKey) && key === 's') {
+  if (event.altKey && (key === '1' || key === '2') && !extensionManager.pending) {
+    event.preventDefault();
+    tab.value = key === '1' ? 'extensions' : 'ini';
+    void nextTick(() => tab.value === 'extensions' ? extensionPanel.value?.focusSearch() : editor.value?.focus());
+  } else if ((event.ctrlKey || event.metaKey) && key === 's') {
     event.preventDefault();
     if (canSave.value) void planOperation('save');
   } else if (tab.value === 'extensions' && ((event.ctrlKey && key === 'f')
     || (key === '/' && !(event.target instanceof HTMLInputElement)))) {
     event.preventDefault();
-    searchField.value?.focus();
+    extensionPanel.value?.focusSearch();
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   dialog.value?.showModal();
-  void readConfiguration();
+  await readConfiguration();
+  await nextTick();
+  if (tab.value === 'extensions') extensionPanel.value?.focusSearch();
+  else editor.value?.focus();
 });
 onBeforeUnmount(() => {
   unmounted = true;
@@ -411,7 +437,7 @@ onBeforeUnmount(() => {
     class="php-config"
     aria-labelledby="php-config-title"
     @click.self="requestClose"
-    @cancel.prevent="requestClose"
+    @cancel.prevent="requestEscape"
     @keydown="handleKeys"
   >
     <div class="config-layout">
@@ -431,7 +457,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="config-location-actions">
             <button v-if="!project && runtime.path" type="button" class="text-button" :disabled="openingDirectory || Boolean(busy)" @click="openDirectory">打开所在目录</button>
-            <button type="button" class="text-button" :disabled="Boolean(busy)" @click="requestReload">重新读取</button>
+            <button type="button" class="text-button" :disabled="interacting" @click="requestReload">重新读取</button>
           </div>
         </div>
         <p v-if="source" class="config-message scope-hint">{{ scopeHint }}</p>
@@ -442,10 +468,10 @@ onBeforeUnmount(() => {
         </div>
         <div v-else-if="source && external" class="config-notice config-external">
           <span>{{ externalConfirmed ? '本次编辑已启用，保存会写入外部 PHP 安装目录。' : '第三方配置只读，文件可被外部程序修改。' }}</span>
-          <button v-if="!externalConfirmed" type="button" class="text-button" :disabled="!source.targetPath || source.truncated || Boolean(busy) || refreshRequired" @click="pending = { kind: 'unlock' }">启用本次编辑…</button>
+          <button v-if="!externalConfirmed" type="button" class="text-button" :disabled="!source.targetPath || source.truncated || interacting || refreshRequired" @click="pending = { kind: 'unlock' }">启用本次编辑…</button>
         </div>
         <p v-if="creating === 'template'" class="config-message scope-hint">草稿来源 <code>{{ templateName }}</code></p>
-        <div v-if="source && (source.path || creating)" class="config-tabs" role="tablist" aria-label="PHP 配置视图" @keydown="moveTab">
+        <div v-if="source" class="config-tabs" role="tablist" aria-label="PHP 配置视图" @keydown="moveTab">
           <button
             id="php-ext-tab"
             ref="extensionTab"
@@ -454,6 +480,7 @@ onBeforeUnmount(() => {
             aria-controls="php-ext-panel"
             :aria-selected="tab === 'extensions'"
             :tabindex="tab === 'extensions' ? 0 : -1"
+            :disabled="Boolean(extensionManager.pending)"
             @click="tab = 'extensions'"
           >扩展</button>
           <button
@@ -464,6 +491,7 @@ onBeforeUnmount(() => {
             aria-controls="php-ini-panel"
             :aria-selected="tab === 'ini'"
             :tabindex="tab === 'ini' ? 0 : -1"
+            :disabled="Boolean(extensionManager.pending)"
             @click="tab = 'ini'"
           >php.ini</button>
         </div>
@@ -471,13 +499,30 @@ onBeforeUnmount(() => {
 
       <section class="config-body" :aria-busy="busy === 'read'">
         <p v-if="!source && busy === 'read'" class="config-message" role="status">正在读取 PHP 配置…</p>
-        <div v-if="projectCreate" class="config-empty">
+        <p v-if="source && !source.path && !creating && tab === 'extensions'" class="config-message">启用扩展前，请先在 php.ini 页创建配置。</p>
+        <PhpExtensionsPanel
+          v-if="source"
+          v-show="tab === 'extensions'"
+          id="php-ext-panel"
+          ref="extensionPanel"
+          role="tabpanel"
+          aria-labelledby="php-ext-tab"
+          :rows="extensions"
+          :manager="extensionManager"
+          :runtime="runtime"
+          :can-edit="canEdit"
+          :blocked="Boolean(busy || pending)"
+          :dirty="hasEdits"
+          :initial-extension="initialExtension"
+          @toggle="setExtension"
+        />
+        <div v-if="projectCreate && tab === 'ini'" class="config-empty">
           <h3>项目内尚无 php.ini</h3>
           <p class="config-message">{{ template ? '可以复制当前 PHP 版本的配置，创建后即可编辑。' : '当前 PHP 版本缺少 php.ini。请先初始化版本配置，再创建网站独立配置。' }}</p>
           <button v-if="template" type="button" class="button primary" :disabled="!saveInput || Boolean(busy) || refreshRequired"
             @click="planOperation('save')">从版本配置创建…</button>
         </div>
-        <div v-else-if="source && !source.path && !creating" class="config-empty">
+        <div v-else-if="source && !source.path && !creating && tab === 'ini'" class="config-empty">
           <h3>安装目录未找到 php.ini</h3>
           <p class="config-message">{{ legacy ? '可核对并迁移旧配置。' : template ? '可以从安装包模板载入草稿，也可从空白开始。' : '安装目录未找到可用模板，可以新建空白草稿。' }}</p>
           <div v-if="!legacy && (!external || externalConfirmed)" ref="createActions" class="config-create-actions">
@@ -487,40 +532,12 @@ onBeforeUnmount(() => {
               :disabled="!source.targetPath || Boolean(busy) || refreshRequired" @click="createConfiguration('blank')">创建空白 php.ini…</button>
           </div>
         </div>
-        <div v-else-if="source && tab === 'extensions'" id="php-ext-panel" role="tabpanel" aria-labelledby="php-ext-tab">
-          <div v-if="extensions.length" class="extension-tools">
-            <input ref="searchField" v-model="search" type="search" aria-label="搜索扩展名" placeholder="搜索扩展名" />
-            <label class="extension-filter"><input v-model="onlyEnabled" type="checkbox" />仅看已勾选</label>
-            <span class="config-meta" aria-live="polite">已勾选 {{ activeCount }} / {{ extensions.length }}</span>
-          </div>
-          <ul v-if="filtered.length" class="extension-list">
-            <li v-for="extension in filtered" :key="extension.name">
-              <label class="extension-option">
-                <input
-                  type="checkbox"
-                  :checked="Boolean(extension.active)"
-                  :disabled="!canEdit || Boolean(busy) || (!extension.fileName && !extension.active)"
-                  @change="setExtension(extension, !extension.active, $event)"
-                  @keyup.enter.prevent="setExtension(extension, !extension.active)"
-                />
-                <span class="extension-label">
-                  <code>{{ extension.name }}</code>
-                  <span v-if="extension.active > 1" class="config-note">重复声明</span>
-                  <span v-if="extension.customPath" class="config-note">自定义路径</span>
-                  <span v-else-if="!extension.fileName" class="config-note">本地 ext 中无同名 DLL</span>
-                </span>
-                <code v-if="extension.fileName" class="config-meta extension-file">{{ extension.fileName }}</code>
-              </label>
-            </li>
-          </ul>
-          <p v-else class="config-message">{{ extensions.length ? '没有符合筛选条件的扩展。' : '本地 ext 中未发现 PHP 扩展 DLL。' }}</p>
-        </div>
-        <div v-else-if="source" id="php-ini-panel" class="ini-panel" role="tabpanel" aria-labelledby="php-ini-tab">
+        <div v-else-if="source && tab === 'ini'" id="php-ini-panel" class="ini-panel" role="tabpanel" aria-labelledby="php-ini-tab">
           <textarea
             ref="editor"
             aria-label="php.ini 配置文本"
             v-model="editorText"
-            :readonly="!canEdit || Boolean(busy)"
+            :readonly="!canEdit || interacting"
             placeholder="输入 php.ini 配置"
             spellcheck="false"
             autocapitalize="off"
@@ -531,6 +548,7 @@ onBeforeUnmount(() => {
 
       <footer class="config-footer">
         <div class="config-messages">
+          <div v-if="escapeWarning" class="config-feedback" role="status">存在未保存变更或待确认计划，再次按 Esc 放弃并关闭。</div>
           <div v-if="error" class="config-feedback" role="alert">{{ error }}</div>
           <div v-if="busy === 'plan'" class="config-feedback" role="status">正在生成计划…</div>
           <div v-if="status" class="config-feedback" role="status">{{ status }}<code v-if="backupPath">{{ backupPath }}</code></div>
@@ -615,7 +633,7 @@ onBeforeUnmount(() => {
 .config-heading h2 { margin: 0 0 0.2rem; font-size: 1.12rem; line-height: 1.35; }
 .config-heading .icon-button { flex-shrink: 0; font-size: 1.3rem; }
 .config-meta, .config-message { color: var(--muted-strong); font-size: 0.75rem; }
-.config-dirty, .config-note { color: var(--amber); font-size: 0.72rem; }
+.config-dirty { color: var(--amber); font-size: 0.72rem; }
 .config-location { display: flex; justify-content: space-between; align-items: center; gap: 0.55rem; margin-bottom: 0.5rem; }
 .config-path { display: grid; gap: 0.2rem; min-width: 0; font-size: 0.78rem; }
 .config-path code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -640,10 +658,7 @@ onBeforeUnmount(() => {
 }
 .config-tabs button[aria-selected=true] { color: var(--cyan); border-bottom-color: var(--cyan); }
 .config-body { overflow: auto; overscroll-behavior: contain; }
-.extension-tools, .extension-filter { display: flex; align-items: center; gap: 0.45rem; }
-.extension-tools { flex-wrap: wrap; gap: 0.65rem; margin-bottom: 0.75rem; }
-.extension-filter { font-size: 0.75rem; }
-.extension-tools input[type=search], textarea {
+textarea {
   min-width: 0;
   padding: 0.55rem 0.65rem;
   border: 1px solid var(--border-light);
@@ -652,15 +667,8 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: 0.8rem;
 }
-.extension-tools input[type=search] { flex: 1 1 8rem; }
 :is(input, textarea):focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 input[type=checkbox] { flex: none; margin: 0; accent-color: var(--cyan); }
-.extension-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 0.45rem; }
-.extension-list li + li { border-top: 1px solid var(--border); }
-.extension-option { display: flex; align-items: center; gap: 0.7rem; min-height: 36px; padding: 0.4rem 0.7rem; }
-.extension-option:hover, .extension-option:focus-within { background: var(--surface-raised); }
-.extension-label { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.45rem; overflow-wrap: anywhere; min-width: 0; font-size: 0.85rem; }
-.extension-file { overflow-wrap: anywhere; max-width: 45%; text-align: right; }
 .ini-panel { display: grid; grid-template-rows: minmax(220px, 1fr); height: 100%; }
 .ini-panel textarea { width: 100%; resize: none; font: 0.78rem/1.55 var(--mono); }
 .config-footer { display: grid; grid-template-rows: minmax(0, auto) auto; border-top: 1px solid var(--border); max-height: 20dvh; }
@@ -685,7 +693,6 @@ code { font-family: var(--mono); }
 @media (max-width: 720px) {
   .php-config { width: 100%; border-left: 0; }
   .config-header, .config-body, .config-footer { padding-inline: 0.85rem; }
-  .extension-file { display: none; }
 }
 @media (max-width: 420px) {
   .config-location { flex-wrap: wrap; }

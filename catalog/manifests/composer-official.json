@@ -1,0 +1,22 @@
+{
+  "schema_version": "1",
+  "catalog_id": "composer-official",
+  "catalog_revision": 1,
+  "generated_at": "2026-12-19T00:00:00.000Z",
+  "expires_at": "2027-03-19T00:00:00.000Z",
+  "version": "2.11.4",
+  "platform": "windows",
+  "arch": "x86_64",
+  "min_app_version": "0.0.2",
+  "min_php_version": "7.2.5",
+  "revoked": false,
+  "url": "https://getcomposer.org/download/2.11.4/composer.phar",
+  "size_bytes": 3846884,
+  "sha256": "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de",
+  "release_signature": "hWpy05JX7i8K+wjfFYy19wn7XInASaMf+2d8NcZ1QKiPaK+2O6f/yRu4wrwUlK1VO8IiNbm6qqCXndP4EUnoX6RXyRSVHw2zzAzGlES123YGgk5wdJT6/gCo5MFpGzHZarBH0k3RMnxpMtI5Oa3PhTkd/ntTOqVU/HDGi8r6j4+lPfAMmiaCplHdQY6xOaaURMreDVOKpaAP8fdtavdM40bSJ8DMBfwC/w3z0UrC4jlaArfwrPjw4SHS/f77il2cLqJNXU81zBriu3H4ow3T7bp/iq0kGjocOMQ5OZIFsCH2vZjAbRuAjcvUfqCgu1QYONb0Lnq0s+gIEZ7tu2iaHR7Ioipjh47y9g3QOG0Vk7K3WJtGSFWjIERW+EmwJotRPj7LL6iFV8rQkz4M2sTHeuyKn11NAP1zBPi1KPscVZFTlEQ4d8rNOQ5rYjUKDYCMs2j6AurBXvvi0Ck8Q+dLnw59XyWHe3bBV0BT5E+j1TdeyTgBPK6AgHn+BKlSddc1kLrVNzMtuEuCHZyI96b/39bIdyB2MOpQwPNlc3KK7sBUPZ0MAmRRHMoOjGO+C/sFLVPVwSVsfRGmQyQ2oPfHAK0V/BP41kb9bHq0ineZ08T9Dm9WaQJGijKbURthcrdV5Tdj7Q4jDadV/A9R0r1YYu1q+TGxXojiSTsRKUkfrZ0=",
+  "signature": {
+    "key_id": "cxszn-menv-runtime-dev-2026",
+    "algorithm": "ed25519",
+    "value": "LKqUDmURFCl45sf0WBvp9mllXy-M6LxLXWHiAQctcB_pI8FEwtvZYVqtqnAnowkv09kFe3YPUG9OlXBd4un2Dw"
+  }
+}

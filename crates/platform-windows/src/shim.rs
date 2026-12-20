@@ -1,9 +1,11 @@
 //! App-owned runtime shims.
 //!
-//! Each PHP command uses its own launcher and target record in the shared
+//! Each PHP or Composer command uses its own launcher and target record in the shared
 //! user bin. Launching the original PHP preserves its DLL search directory.
 
 use crate::path::validate_local_windows_path;
+#[cfg(windows)]
+use crate::php_files::move_new;
 use cxszn_menv_ports::PortError;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const PHP_SHIM_NAME: &str = "php.exe";
 const TARGET_RECORD_NAME: &str = "php.target";
 const TARGET_RECORD_VERSION: &str = "1";
+const COMPOSER_RECORD_VERSION: &str = "composer-v1";
 const MAX_EXECUTABLE_COMPARE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +83,7 @@ impl ShimManager {
         let recorded = read_target_record(&self.bin_directory.join(TARGET_RECORD_NAME))?;
         Ok(recorded
             .into_iter()
-            .map(|p| ("php".into(), p.into()))
+            .map(|record| ("php".into(), record.php.into()))
             .collect())
     }
 
@@ -129,7 +132,7 @@ impl ShimManager {
         migration_plan: Option<&str>,
         commit_path: impl FnOnce() -> Result<(), PortError>,
     ) -> Result<(), PortError> {
-        let launcher = (!after.is_empty())
+        let launcher = (!after.is_empty() && !only_removing_commands(before, after))
             .then(trusted_launcher_executable)
             .transpose()?;
         self.sync_commands(
@@ -149,10 +152,29 @@ impl ShimManager {
         _migration_plan: Option<&str>,
         commit_path: impl FnOnce() -> Result<(), PortError>,
     ) -> Result<(), PortError> {
-        let names = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
-        if names.iter().any(|name| !is_php_command(name)) {
-            return Err(PortError::InvalidPath("invalid PHP shim command".into()));
+        for commands in [before, after] {
+            for (name, path) in commands {
+                if !is_php_command(name)
+                    && composer_php_command(name).and_then(|php| commands.get(&php)) != Some(path)
+                {
+                    return Err(PortError::InvalidPath(
+                        "Composer 命令必须与对应的 PHP 命令指向同一安装。".into(),
+                    ));
+                }
+            }
         }
+        let names = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+        let removal = only_removing_commands(before, after);
+        let needs_composer = after.keys().any(|name| name.starts_with("composer"));
+        #[cfg(windows)]
+        let desired_digest = needs_composer.then(|| crate::composer::release().sha256);
+        #[cfg(not(windows))]
+        let desired_digest: Option<&str> = if needs_composer {
+            return Err(PortError::UnsupportedPlatform);
+        } else {
+            None
+        };
+        let mut previous_digest = None;
         #[cfg(windows)]
         crate::php_ini::ensure_no_reparse(&self.bin_directory, true)?;
         let host = std::env::current_exe().map_err(|error| {
@@ -160,9 +182,17 @@ impl ShimManager {
         })?;
         let mut changes = Vec::new();
         for name in &names {
+            // Disabling a version must not upgrade other launchers or require their PHP to be online.
+            if removal && after.contains_key(*name) {
+                continue;
+            }
+            let paired = composer_php_command(name);
             let shim = self.bin_directory.join(format!("{name}.exe"));
             let record = shim.with_extension("target");
             let recorded = read_target_record(&record)?;
+            #[cfg(windows)]
+            let exists = crate::php_files::exists(&shim)?;
+            #[cfg(not(windows))]
             let exists = shim
                 .try_exists()
                 .map_err(|error| PortError::Platform(format!("check PHP shim: {error}")))?;
@@ -174,11 +204,29 @@ impl ShimManager {
             if let Some(previous) = &recorded {
                 if before
                     .get(*name)
-                    .is_none_or(|old| !is_same_local_path(old, Path::new(previous)))
+                    .is_none_or(|old| !is_same_local_path(old, Path::new(&previous.php)))
                 {
                     return Err(PortError::Platform(format!(
                         "PHP shim {name} target changed outside MEnv"
                     )));
+                }
+                if let Some(php) = &paired {
+                    if previous_digest.is_some() && previous_digest != previous.composer_digest {
+                        return Err(PortError::Platform(
+                            "已有 Composer 命令的组件记录不一致。".into(),
+                        ));
+                    }
+                    previous_digest.clone_from(&previous.composer_digest);
+                    if exists
+                        && !executable_content_matches(
+                            &shim,
+                            &self.bin_directory.join(format!("{php}.exe")),
+                        )?
+                    {
+                        return Err(PortError::Platform(format!(
+                            "{name}.exe 与 {php}.exe 不匹配，已保留原文件。"
+                        )));
+                    }
                 }
             } else if exists {
                 return Err(PortError::Platform(format!(
@@ -189,9 +237,12 @@ impl ShimManager {
             if desired.is_none() && recorded.is_none() {
                 continue;
             }
+            let composer_digest = paired.as_ref().and(desired_digest);
             let mut keep_launcher = false;
             if let Some(path) = desired {
                 Self::validate_executable(path)?;
+                #[cfg(windows)]
+                crate::php_ini::ensure_no_reparse(path, true)?;
                 let default = self.bin_directory.join(PHP_SHIM_NAME);
                 if is_same_local_path(path, &default) {
                     return Err(PortError::InvalidPath(
@@ -201,7 +252,10 @@ impl ShimManager {
                 if let Some(launcher) = launcher {
                     keep_launcher = exists && executable_content_matches(&shim, launcher)?;
                 }
-                let unchanged = keep_launcher && before.get(*name) == desired;
+                let unchanged = keep_launcher
+                    && before.get(*name) == desired
+                    && recorded.as_ref().and_then(|r| r.composer_digest.as_deref())
+                        == composer_digest;
                 // A temporarily unavailable, unrelated PHP must not block disabling another one.
                 if unchanged && !path.exists() {
                     continue;
@@ -222,7 +276,7 @@ impl ShimManager {
                         let old = read_target_record(&owned.with_extension("target"))?.ok_or_else(
                             || PortError::InvalidPath("unowned PHP shim alias".into()),
                         )?;
-                        let old = Path::new(&old);
+                        let old = Path::new(&old.php);
                         // A migration has already renamed the verified legacy tree before publishing commands.
                         #[cfg(windows)]
                         let retired = _migration_plan.and_then(|plan| {
@@ -260,16 +314,26 @@ impl ShimManager {
                 },
                 ShimFile::new(record, recorded.is_some())?,
                 desired,
+                composer_digest,
             ));
         }
 
-        if !changes.is_empty() {
+        // Keep one verified copy with the commands so moving the desktop app cannot break them.
+        #[cfg(windows)]
+        let mut component = if removal && needs_composer {
+            None
+        } else {
+            self.composer_change(previous_digest.as_deref(), desired_digest, launcher)?
+        };
+        #[cfg(not(windows))]
+        let mut component: Option<(ShimFile, Option<fs::File>)> = None;
+        if !changes.is_empty() || component.is_some() {
             fs::create_dir_all(&self.bin_directory).map_err(|error| {
                 PortError::Platform(format!("create app shim directory: {error}"))
             })?;
         }
         let result = (|| {
-            for (shim, record, target) in &mut changes {
+            for (shim, record, target, digest) in &mut changes {
                 if let Some(target) = target {
                     if let Some(shim) = shim {
                         stage_shim(target, shim, launcher)?;
@@ -277,13 +341,24 @@ impl ShimManager {
                     let executable = validate_local_windows_path(target)?;
                     record
                         .create_temp()?
-                        .write_all(target_record(&executable).as_bytes())
+                        .write_all(target_record(&executable, *digest).as_bytes())
                         .map_err(|error| {
                             PortError::Platform(format!("write PHP shim target record: {error}"))
                         })?;
                 }
             }
-            for (shim, record, target) in &mut changes {
+            if let Some((file, source)) = &mut component {
+                if let Some(source) = source {
+                    std::io::copy(source, &mut file.create_temp()?)
+                        .map_err(|e| PortError::Platform(format!("复制 Composer 组件失败。{e}")))?;
+                }
+                file.publish(source.is_some())?;
+                #[cfg(windows)]
+                if source.is_some() {
+                    crate::composer::verify_phar(&file.path)?;
+                }
+            }
+            for (shim, record, target, _) in &mut changes {
                 if let Some(shim) = shim {
                     shim.publish(target.is_some())?;
                 }
@@ -292,14 +367,16 @@ impl ShimManager {
             commit_path()
         })();
         let mut failures = Vec::new();
-        for (shim, record, _) in changes.iter().rev() {
-            for file in std::iter::once(record).chain(shim) {
-                if result.is_err() {
-                    file.rollback(&mut failures);
-                } else if file.backed_up {
-                    // A running launcher may still keep the old image open.
-                    let _ = fs::remove_file(&file.backup);
-                }
+        let published = changes
+            .iter()
+            .rev()
+            .flat_map(|(shim, record, _, _)| std::iter::once(record).chain(shim));
+        for file in published.chain(component.as_ref().map(|(file, _)| file)) {
+            if result.is_err() {
+                file.rollback(&mut failures);
+            } else if file.backed_up {
+                // A running launcher may still keep the old image open.
+                let _ = fs::remove_file(&file.backup);
             }
         }
         if failures.is_empty() {
@@ -312,6 +389,55 @@ impl ShimManager {
             )))
         }
     }
+
+    #[cfg(windows)]
+    fn composer_change(
+        &self,
+        previous: Option<&str>,
+        desired: Option<&str>,
+        launcher: Option<&Path>,
+    ) -> Result<Option<(ShimFile, Option<fs::File>)>, PortError> {
+        if previous.is_none() && desired.is_none() {
+            return Ok(None);
+        }
+        let path = self.bin_directory.join("composer.phar");
+        let exists = crate::php_files::exists(&path)?;
+        if exists {
+            let digest = previous.ok_or_else(|| {
+                PortError::Platform("命令目录中已有其他 composer.phar，已保留原文件。".into())
+            })?;
+            crate::composer::checked_copy(&path, digest).map_err(|_| {
+                PortError::Platform(
+                    "命令目录中的 composer.phar 已变化。请先移走该文件，再更新命令。".into(),
+                )
+            })?;
+            if previous == desired {
+                return Ok(None);
+            }
+        } else if desired.is_none() {
+            return Ok(None);
+        }
+        let source = if desired.is_some() {
+            let host =
+                launcher.ok_or_else(|| PortError::Platform("缺少 MEnv 控制台启动器。".into()))?;
+            Some(crate::composer::verify_phar(
+                &host.with_file_name("composer.phar"),
+            )?)
+        } else {
+            None
+        };
+        Ok(Some((ShimFile::new(path, exists)?, source)))
+    }
+}
+
+fn only_removing_commands(
+    before: &BTreeMap<String, PathBuf>,
+    after: &BTreeMap<String, PathBuf>,
+) -> bool {
+    after.len() < before.len()
+        && after
+            .iter()
+            .all(|(name, path)| before.get(name) == Some(path))
 }
 
 fn is_php_command(name: &str) -> bool {
@@ -319,6 +445,11 @@ fn is_php_command(name: &str) -> bool {
         || name
             .strip_prefix("php")
             .is_some_and(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn composer_php_command(name: &str) -> Option<String> {
+    let php = format!("php{}", name.strip_prefix("composer")?);
+    is_php_command(&php).then_some(php)
 }
 
 fn stage_shim(
@@ -364,6 +495,11 @@ struct ShimFile {
     published: bool,
 }
 
+#[cfg(not(windows))]
+fn move_new(from: &Path, to: &Path) -> Result<(), PortError> {
+    fs::rename(from, to).map_err(|error| PortError::Platform(format!("move PHP shim: {error}")))
+}
+
 impl ShimFile {
     fn new(path: PathBuf, existed: bool) -> Result<Self, PortError> {
         let suffix = next_operation_suffix();
@@ -394,13 +530,11 @@ impl ShimFile {
 
     fn publish(&mut self, install: bool) -> Result<(), PortError> {
         if self.existed {
-            fs::rename(&self.path, &self.backup)
-                .map_err(|error| PortError::Platform(format!("backup PHP shim file: {error}")))?;
+            move_new(&self.path, &self.backup)?;
             self.backed_up = true;
         }
         if install {
-            fs::rename(&self.temp, &self.path)
-                .map_err(|error| PortError::Platform(format!("publish PHP shim file: {error}")))?;
+            move_new(&self.temp, &self.path)?;
             self.published = true;
         }
         Ok(())
@@ -415,7 +549,7 @@ impl ShimFile {
             let _ = fs::remove_file(&self.temp);
         }
         if self.backed_up {
-            if let Err(error) = fs::rename(&self.backup, &self.path) {
+            if let Err(error) = move_new(&self.backup, &self.path) {
                 failures.push(format!("restore PHP shim file: {error}"));
             }
         }
@@ -557,14 +691,13 @@ fn trusted_launcher_executable() -> Result<PathBuf, PortError> {
 }
 
 #[cfg(windows)]
-fn php_launch_command(current: &Path) -> Result<std::process::Command, PortError> {
+fn launch_command(current: &Path) -> Result<(std::process::Command, Option<fs::File>), PortError> {
     let bin = current
         .parent()
         .ok_or_else(|| PortError::InvalidPath("missing PHP shim directory".into()))?;
-    let record = current.with_extension("target");
-    let target = read_target_record(&record)?
-        .map(PathBuf::from)
-        .ok_or_else(|| PortError::Platform("PHP shim target record is missing".into()))?;
+    let record = read_target_record(&current.with_extension("target"))?
+        .ok_or_else(|| PortError::Platform("命令记录缺失，请在环境管理中更新命令。".into()))?;
+    let target = PathBuf::from(record.php);
     // All runtime targets must be named php.exe. A version command may never
     // redirect through the default command, even across launcher upgrades.
     if is_same_local_path(&target, &bin.join(PHP_SHIM_NAME))
@@ -588,25 +721,66 @@ fn php_launch_command(current: &Path) -> Result<std::process::Command, PortError
         }
     }
     let mut command = std::process::Command::new(&target);
+    // Keep PHP's recovery mode usable if the bundle is damaged. Composer owns its -n.
+    if record.composer_digest.is_none()
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "-n" || arg == "--no-php-ini")
+    {
+        command.env_remove("MENV_IMAGICK_DIR");
+    } else {
+        crate::php_extension_probe::configure_imagick(&mut command, &target)?;
+    }
     if ini.is_file() {
         // PHP gives explicit -n and -c precedence over PHPRC.
         command.env("PHPRC", ini);
     }
-    Ok(command)
+    let Some(digest) = record.composer_digest else {
+        return Ok((command, None));
+    };
+    let name = current
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mismatch = || PortError::InvalidPath("Composer 与 PHP 命令不匹配，请更新命令。".into());
+    let php = composer_php_command(&name).ok_or_else(mismatch)?;
+    let paired = read_target_record(&bin.join(format!("{php}.target")))?.ok_or_else(mismatch)?;
+    if digest != crate::composer::release().sha256
+        || !is_same_local_path(&target, Path::new(&paired.php))
+    {
+        return Err(mismatch());
+    }
+    let phar = bin.join("composer.phar");
+    let guard = crate::composer::verify_phar(&phar)?;
+    // Composer scripts invoking php by name should use the same runtime as the PHAR.
+    let php_dir = target.parent().ok_or_else(mismatch)?;
+    let inherited = std::env::var_os("PATH");
+    let path = std::env::join_paths(
+        std::iter::once(php_dir.to_path_buf())
+            .chain(inherited.iter().flat_map(std::env::split_paths)),
+    )
+    .map_err(|_| PortError::InvalidPath("无法为 Composer 设置 PHP 搜索路径。".into()))?;
+    crate::composer::prepare_openssl(&mut command, &target)?;
+    command.arg(phar).env("PATH", path);
+    Ok((command, Some(guard)))
 }
 
-/// Dispatch php.exe and phpXX.exe before running the native CLI or GUI.
+/// Dispatch PHP and Composer before running the native CLI or GUI.
 #[cfg(windows)]
 pub fn run_php_shim_if_invoked() -> Option<i32> {
     let current = std::env::current_exe().ok()?;
     let stem = current.file_stem()?.to_str()?.to_ascii_lowercase();
-    if !is_php_command(&stem) || !current.extension()?.eq_ignore_ascii_case("exe") {
+    if (!is_php_command(&stem) && composer_php_command(&stem).is_none())
+        || !current.extension()?.eq_ignore_ascii_case("exe")
+    {
         return None;
     }
-    let mut command = match php_launch_command(&current) {
+    // Keep the verified PHAR open without write/delete sharing until PHP exits.
+    let (mut command, _guard) = match launch_command(&current) {
         Ok(command) => command,
         Err(error) => {
-            eprintln!("MEnv PHP shim target is invalid: {error}");
+            eprintln!("MEnv 无法运行 {stem}，请在环境管理中更新命令。{error}");
             return Some(1);
         }
     };
@@ -614,7 +788,7 @@ pub fn run_php_shim_if_invoked() -> Option<i32> {
     match command.status() {
         Ok(status) => Some(status.code().unwrap_or(1)),
         Err(error) => {
-            eprintln!("MEnv could not start PHP: {error}");
+            eprintln!("MEnv 无法启动 PHP，请检查对应版本是否仍可用。{error}");
             Some(1)
         }
     }
@@ -636,25 +810,55 @@ fn ensure_regular_local_file(path: &Path) -> Result<(), PortError> {
     Ok(())
 }
 
-fn read_target_record(path: &Path) -> Result<Option<String>, PortError> {
+#[derive(Debug)]
+struct CommandRecord {
+    php: String,
+    composer_digest: Option<String>,
+}
+
+fn read_target_record(path: &Path) -> Result<Option<CommandRecord>, PortError> {
     #[cfg(windows)]
     crate::php_ini::ensure_no_reparse(path, true)?;
     match fs::read_to_string(path) {
         Ok(value) => {
             let mut lines = value.lines();
-            if lines.next() != Some(TARGET_RECORD_VERSION) {
+            let composer = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| composer_php_command(&s.to_ascii_lowercase()))
+                .is_some();
+            let version = if composer {
+                COMPOSER_RECORD_VERSION
+            } else {
+                TARGET_RECORD_VERSION
+            };
+            if lines.next() != Some(version) {
                 return Err(PortError::Platform(
                     "PHP shim target record has an unsupported version".to_owned(),
                 ));
             }
-            let target = lines.next().unwrap_or_default().trim();
-            if target.is_empty() {
-                return Err(PortError::Platform(
-                    "PHP shim target record is empty".to_owned(),
+            let php =
+                ShimManager::validate_executable(Path::new(lines.next().unwrap_or_default()))?;
+            let composer_digest = if composer {
+                let digest = lines.next().unwrap_or_default();
+                if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(PortError::InvalidPath(
+                        "Composer 命令记录缺少组件摘要。".into(),
+                    ));
+                }
+                Some(digest.to_owned())
+            } else {
+                None
+            };
+            if lines.next().is_some() {
+                return Err(PortError::InvalidPath(
+                    "命令记录格式无效，请更新命令。".into(),
                 ));
             }
-            let validated = ShimManager::validate_executable(Path::new(target))?;
-            Ok(Some(validated))
+            Ok(Some(CommandRecord {
+                php,
+                composer_digest,
+            }))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(PortError::Platform(format!(
@@ -663,9 +867,16 @@ fn read_target_record(path: &Path) -> Result<Option<String>, PortError> {
     }
 }
 
-fn target_record(target: &str) -> String {
-    format!("{TARGET_RECORD_VERSION}\n{target}\n")
+fn target_record(target: &str, digest: Option<&str>) -> String {
+    match digest {
+        Some(digest) => format!("{COMPOSER_RECORD_VERSION}\n{target}\n{digest}\n"),
+        None => format!("{TARGET_RECORD_VERSION}\n{target}\n"),
+    }
 }
+
+#[cfg(all(test, windows))]
+#[path = "composer_live_tests.rs"]
+mod composer_live_tests;
 
 #[cfg(test)]
 mod tests {
@@ -673,7 +884,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn write_target_record_file(path: &Path, target: &str) -> std::io::Result<()> {
-        fs::write(path, target_record(target))
+        fs::write(path, target_record(target, None))
     }
 
     #[test]
@@ -692,6 +903,152 @@ mod tests {
             assert_eq!(is_php_command(command), valid, "{command}");
         }
         assert!(launcher_for_host(Path::new("other.exe")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn composer_never_dispatches_a_php_record_or_an_unverified_phar() {
+        let root = std::env::temp_dir().join(format!("menv-composer-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let php = root.join("php.exe");
+        let phar = bin.join("composer.phar");
+        let shim = bin.join("composer83.exe");
+        let record = shim.with_extension("target");
+        fs::write(&php, b"real php").unwrap();
+        fs::write(&phar, b"tampered").unwrap();
+        fs::write(&shim, b"console").unwrap();
+        fs::write(bin.join("php83.exe"), b"console").unwrap();
+        write_target_record_file(&bin.join("php83.target"), php.to_str().unwrap()).unwrap();
+        for value in [
+            target_record(php.to_str().unwrap(), None),
+            format!("composer-v1\n{}\ncomposer.phar\n", php.display()),
+            format!(
+                "composer-v1\n{}\n{}\nextra\n",
+                php.display(),
+                phar.display()
+            ),
+            format!(
+                "composer-v1\n{}\n{}\n",
+                php.display(),
+                root.join("other.phar").display()
+            ),
+        ] {
+            fs::write(&record, value).unwrap();
+            assert!(read_target_record(&record).is_err());
+        }
+        fs::write(
+            &record,
+            target_record(
+                php.to_str().unwrap(),
+                Some(crate::composer::release().sha256),
+            ),
+        )
+        .unwrap();
+        assert!(launch_command(&shim).is_err());
+        fs::remove_file(&phar).unwrap();
+        assert!(launch_command(&shim).is_err());
+        let after = BTreeMap::from([("php".into(), php.clone()), ("composer".into(), php)]);
+        let launcher = root.join("cxszn-menv.exe");
+        fs::write(&launcher, b"console").unwrap();
+        let result = ShimManager::new(&bin).unwrap().sync_commands(
+            &BTreeMap::new(),
+            &after,
+            Some(&launcher),
+            None,
+            || panic!("missing PHAR"),
+        );
+        assert!(result.is_err());
+        assert!(!bin.join("php.exe").exists() && !bin.join("composer.exe").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn composer_removal_and_rollback_follow_the_paired_php_without_needing_the_phar() {
+        let root = std::env::temp_dir().join(format!("menv-composer-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let manager = ShimManager::new(&bin).unwrap();
+        let php = root.join("php.exe");
+        fs::write(&php, b"real php").unwrap();
+        let mut before = BTreeMap::new();
+        for suffix in ["", "83"] {
+            let php_name = format!("php{suffix}");
+            let composer = format!("composer{suffix}");
+            write_target_record_file(
+                &bin.join(format!("{php_name}.target")),
+                php.to_str().unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                bin.join(format!("{composer}.target")),
+                format!(
+                    "composer-v1\n{}\n{}\n",
+                    php.display(),
+                    crate::composer::release().sha256
+                ),
+            )
+            .unwrap();
+            for name in [php_name, composer] {
+                fs::write(bin.join(format!("{name}.exe")), b"console").unwrap();
+                before.insert(name, php.clone());
+            }
+        }
+        let remove = |commands: &BTreeMap<String, PathBuf>| {
+            manager.sync_commands(commands, &BTreeMap::new(), None, None, || {
+                assert_eq!(fs::read_dir(&bin).unwrap().count(), 8); // Backups only.
+                assert!(!bin.join("composer83.exe").exists());
+                Err(PortError::Platform("PATH conflict".into()))
+            })
+        };
+        let mut unpaired = before.clone();
+        unpaired.remove("php83");
+        assert!(matches!(remove(&unpaired), Err(PortError::InvalidPath(_))));
+        let mut mismatch = before.clone();
+        mismatch.insert("composer".into(), root.join("other/php.exe"));
+        assert!(matches!(remove(&mismatch), Err(PortError::InvalidPath(_))));
+        assert!(
+            matches!(remove(&before), Err(PortError::Platform(message)) if message == "PATH conflict")
+        );
+        for name in before.keys() {
+            assert_eq!(
+                fs::read(bin.join(format!("{name}.exe"))).unwrap(),
+                b"console"
+            );
+            assert!(bin.join(format!("{name}.target")).exists());
+        }
+        let foreign = bin.join("composer83.exe");
+        fs::write(&foreign, b"foreign").unwrap();
+        assert!(manager
+            .sync_commands(&before, &BTreeMap::new(), None, None, || panic!(
+                "foreign file"
+            ))
+            .is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+        fs::write(&foreign, b"console").unwrap();
+        manager
+            .sync_commands(&before, &BTreeMap::new(), None, None, || Ok(()))
+            .unwrap();
+        assert_eq!(fs::read_dir(&bin).unwrap().count(), 0);
+        assert_eq!(fs::read(&php).unwrap(), b"real php");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishing_a_shim_never_overwrites_a_new_foreign_file() {
+        let root = std::env::temp_dir().join(format!("menv-shim-race-{}", next_operation_suffix()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("composer.exe");
+        let mut shim = ShimFile::new(path.clone(), false).unwrap();
+        shim.create_temp().unwrap().write_all(b"console").unwrap();
+        fs::write(&path, b"foreign").unwrap();
+        let result = shim.publish(true);
+        let contents = fs::read(&path).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(contents, b"foreign");
     }
 
     #[cfg(windows)]
@@ -731,6 +1088,11 @@ mod tests {
             String::from_utf8_lossy(&junction.stderr)
         );
         let reparse = launcher_for_host(&host);
+        fs::write(redirected.join("php.exe"), b"real PHP").unwrap();
+        let commands = BTreeMap::from([("php83".into(), bin.join("php.exe"))]);
+        let redirected_target = ShimManager::new(root.join("commands"))
+            .unwrap()
+            .sync_commands(&BTreeMap::new(), &commands, Some(&flat), None, || Ok(()));
         fs::remove_dir(&bin).unwrap();
         fs::remove_dir_all(&root).unwrap();
 
@@ -739,6 +1101,7 @@ mod tests {
         assert_eq!(bundled.unwrap(), installed);
         assert_eq!(cli.unwrap(), installed);
         assert!(matches!(reparse, Err(PortError::InvalidPath(_))));
+        assert!(matches!(redirected_target, Err(PortError::InvalidPath(_))));
     }
 
     #[cfg(windows)]
@@ -758,18 +1121,14 @@ mod tests {
         fs::write(&target, b"real php").unwrap();
         let record = shim.with_extension("target");
         write_target_record_file(&record, target.to_str().unwrap()).unwrap();
-        let command = php_launch_command(&shim).unwrap();
+        let (command, _) = launch_command(&shim).unwrap();
         assert_eq!(command.get_program(), target.as_os_str());
         assert_eq!(command.get_envs().count(), 0);
         let legacy = crate::php_ini::php_ini_path(&root, &target).unwrap();
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&legacy, b"memory_limit=128M").unwrap();
         let db = root.join("state-rust.sqlite3");
-        assert!(php_launch_command(&shim)
-            .unwrap()
-            .get_envs()
-            .next()
-            .is_none());
+        assert!(launch_command(&shim).unwrap().0.get_envs().next().is_none());
         assert!(!db.exists());
         let store = crate::SqliteEnvironmentStore::new(&db, None);
         let save = |source| {
@@ -788,15 +1147,12 @@ mod tests {
                 .unwrap()
         };
         save(RuntimeSource::Manual);
-        assert!(php_launch_command(&shim)
-            .unwrap()
-            .get_envs()
-            .next()
-            .is_none());
+        assert!(launch_command(&shim).unwrap().0.get_envs().next().is_none());
         save(RuntimeSource::ManagedCatalog);
         assert_eq!(
-            php_launch_command(&shim)
+            launch_command(&shim)
                 .unwrap()
+                .0
                 .get_envs()
                 .next()
                 .unwrap()
@@ -806,8 +1162,9 @@ mod tests {
         let ini = target.with_file_name("php.ini");
         fs::write(&ini, b"memory_limit=256M").unwrap();
         assert_eq!(
-            php_launch_command(&shim)
+            launch_command(&shim)
                 .unwrap()
+                .0
                 .get_envs()
                 .next()
                 .unwrap()
@@ -815,7 +1172,7 @@ mod tests {
             Some(ini.as_os_str())
         );
         save(RuntimeSource::Manual);
-        let command = php_launch_command(&shim).unwrap();
+        let (command, _) = launch_command(&shim).unwrap();
         assert_eq!(
             command.get_envs().next().unwrap(),
             ("PHPRC".as_ref(), Some(ini.as_os_str()))
@@ -827,7 +1184,7 @@ mod tests {
         ] {
             fs::write(&invalid, b"other").unwrap();
             write_target_record_file(&record, invalid.to_str().unwrap()).unwrap();
-            assert!(php_launch_command(&shim).is_err(), "{invalid:?}");
+            assert!(launch_command(&shim).is_err(), "{invalid:?}");
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -858,6 +1215,48 @@ mod tests {
             .sync_commands(&before, &after, Some(&launcher), Some(plan), || Ok(()))
             .unwrap();
         assert_eq!(fs::read(bin.join("php.exe")).unwrap(), b"console");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_preserves_unavailable_php_and_legacy_launchers_across_client_upgrades() {
+        let root = std::env::temp_dir().join(format!("menv-remove-{}", next_operation_suffix()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let manager = ShimManager::new(&bin).unwrap();
+        let launcher = root.join("cxszn-menv.exe");
+        fs::write(&launcher, b"new launcher").unwrap();
+        let missing = root.join("83/php.exe");
+        let after = BTreeMap::from([("php".into(), missing.clone()), ("php83".into(), missing)]);
+        let mut before = after.clone();
+        before.insert("php85".into(), root.join("85/php.exe"));
+        for (name, target) in &before {
+            fs::write(bin.join(format!("{name}.exe")), b"legacy launcher").unwrap();
+            write_target_record_file(
+                &bin.join(format!("{name}.target")),
+                target.to_str().unwrap(),
+            )
+            .unwrap();
+        }
+        let failed = manager.sync_commands(&before, &after, Some(&launcher), None, || {
+            assert!(!bin.join("php85.exe").exists());
+            Err(PortError::Platform("PATH conflict".into()))
+        });
+        assert!(matches!(failed, Err(PortError::Platform(message)) if message == "PATH conflict"));
+        assert!(bin.join("php85.exe").is_file() && bin.join("php85.target").is_file());
+        manager
+            .sync_php_commands(&before, &after, None, || Ok(()))
+            .unwrap();
+        assert!(!bin.join("php85.exe").exists() && !bin.join("php85.target").exists());
+        for name in after.keys() {
+            assert_eq!(
+                fs::read(bin.join(format!("{name}.exe"))).unwrap(),
+                b"legacy launcher"
+            );
+            assert!(bin.join(format!("{name}.target")).is_file());
+        }
+        assert_eq!(fs::read_dir(&bin).unwrap().count(), 4);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -923,6 +1322,7 @@ mod tests {
         assert_eq!(
             read_target_record(&bin.join("php.target"))
                 .unwrap()
+                .map(|record| record.php)
                 .as_deref(),
             first.to_str()
         );
@@ -938,7 +1338,10 @@ mod tests {
                 if let Some(target) = commands.get(key) {
                     assert_eq!(fs::read(&shim).unwrap(), b"current console launcher");
                     assert_eq!(
-                        read_target_record(&record).unwrap().as_deref(),
+                        read_target_record(&record)
+                            .unwrap()
+                            .map(|r| r.php)
+                            .as_deref(),
                         target.to_str()
                     );
                 } else {
@@ -1367,6 +1770,7 @@ mod tests {
         assert_eq!(
             read_target_record(&root.join("bin").join(TARGET_RECORD_NAME))
                 .expect("read target record")
+                .map(|record| record.php)
                 .as_deref(),
             Some(second.to_string_lossy().as_ref())
         );

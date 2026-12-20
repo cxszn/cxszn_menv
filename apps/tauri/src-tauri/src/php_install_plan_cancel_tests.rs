@@ -35,6 +35,7 @@ fn fixture() -> (
         ini_save: None,
         php_commands: None,
         php_upgrade: None,
+        php_extension: None,
         php_site: None,
         php_files: Some(cxszn_menv_core::application::PhpFileChange::install(
             spec.managed_directory.to_string_lossy().into_owned(),

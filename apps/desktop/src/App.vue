@@ -21,7 +21,7 @@ import { matchesPhpSiteRuntime, phpSitesForProcesses, phpSitesForRuntime, savedP
 import { createTauriRuntimeService, isTauriRuntime, TauriRuntimeError } from './services/tauriRuntimeService';
 import { shouldScanOnStartup } from './services/startupScan';
 import { canUpgradeTo, groupPhpRuntimes, matchesPhpArtifact } from './services/phpVersions';
-import { filterEnvironmentRuntimes, formatRecordedTime } from './services/environmentPresentation';
+import { environmentCommandBindings, filterEnvironmentRuntimes, formatRecordedTime } from './services/environmentPresentation';
 import {
   familyLabels,
   managedPhpPath,
@@ -100,6 +100,7 @@ const phpImportNotice = ref('');
 let phpImportTrigger: HTMLButtonElement | null = null;
 const configRuntime = ref<RuntimeRecord | null>(null);
 const configProject = ref<PhpIniProject | null>(null);
+const configExtension = ref('');
 const configTab = ref<'extensions' | 'ini'>('extensions');
 const configRevision = ref(0);
 const changedIniServerIds = ref(new Set<string>());
@@ -132,17 +133,16 @@ const pendingPhpCleanup = computed(() => snapshot.value?.pendingPhpCleanup ?? []
 const changingPhpFiles = computed(() => isApplying.value ? confirmFiles.value : null);
 const selectedRuntime = computed(() => runtimes.value.find((runtime) => runtime.id === selectedRuntimeId.value) ?? runtimes.value[0] ?? null);
 const activePhp = computed(() => runtimes.value.filter(({ family, activation }) => family === 'php' && activation === 'active'));
-const defaultPhp = computed(() => {
-  const lease = snapshot.value?.pathLease;
-  return lease?.enabled ? activePhp.value.find(({ id }) => id === lease.runtimeId) : undefined;
-});
+const commandBindings = computed(() => environmentCommandBindings(snapshot.value));
+const defaultPhp = computed(() => activePhp.value.find(({ id }) => id === commandBindings.value.php));
 const phpCommands = computed(() => {
-  const lease = snapshot.value?.pathLease;
-  if (!lease?.enabled) return {};
-  const versionCommands = Object.entries(lease.phpCommands ?? {}).filter(([command]) => /^php\d\d$/.test(command));
+  const versionCommands = Object.entries(commandBindings.value).filter(([command]) => /^php\d\d$/.test(command));
   return Object.fromEntries(versionCommands.map(([command, runtimeId]) => [runtimeId, command]));
 });
-const activeCommandNames = computed(() => activePhp.value.flatMap(({ id }) => phpCommands.value[id] ? [phpCommands.value[id]] : []));
+const composerCommands = computed(() => Object.fromEntries(activePhp.value.map(({ id }) => [
+  id, Object.entries(commandBindings.value).filter(([command, runtimeId]) => command.startsWith('composer') && runtimeId === id).map(([command]) => command),
+])));
+const activeCommandNames = computed(() => Object.keys(commandBindings.value));
 const runtimeLabels = computed(() => Object.fromEntries(runtimes.value.map(({ id, family, version, architecture, ts }) => [
   id,
   `${familyLabels[family]} ${version} (${[architecture, ts?.toUpperCase()].filter(Boolean).join(' · ')})`,
@@ -241,11 +241,12 @@ async function scanEnvironment() {
   }
 }
 
-function openPhpConfig(runtime: RuntimeRecord, tab: 'extensions' | 'ini', event: MouseEvent, project: PhpIniProject | null = null) {
+function openPhpConfig(runtime: RuntimeRecord, tab: 'extensions' | 'ini', event: MouseEvent, project: PhpIniProject | null = null, extension = '') {
   if (configRuntime.value) return;
   configTrigger = event.currentTarget as HTMLElement | null;
   configTab.value = tab;
   configProject.value = project;
+  configExtension.value = extension === 'zend-opcache' ? 'opcache' : extension;
   configRuntime.value = runtime;
 }
 
@@ -253,6 +254,7 @@ async function closePhpConfig() {
   const runtimeId = configRuntime.value?.id;
   configRuntime.value = null;
   configProject.value = null;
+  configExtension.value = '';
   configRevision.value++;
   await nextTick();
   if (runtimeId) restoreRuntimeFocus(runtimeId, configTrigger);
@@ -910,7 +912,7 @@ onMounted(async () => {
             <label class="environment-search">搜索环境<input v-model="environmentSearch" type="search" placeholder="名称、版本或路径" /></label>
             <p v-if="catalogError || catalogRefreshStatus" class="php-update-status" :role="catalogError ? 'alert' : 'status'">{{ catalogError || catalogRefreshStatus }}</p>
             <RuntimeList v-if="visibleGroups.length" class="runtime-list" role="list" aria-label="环境列表" :aria-busy="isScanning"
-              :groups="visibleGroups" :artifacts="catalogArtifacts" :commands="phpCommands" :default-id="defaultPhp?.id ?? null"
+              :groups="visibleGroups" :artifacts="catalogArtifacts" :commands="phpCommands" :composer-commands="composerCommands" :default-id="defaultPhp?.id ?? null"
               :selected-id="selectedRuntime?.id ?? null" :pending-id="pendingRuntimeId" :changing-files="changingPhpFiles"
               :files-blocked="hasPendingPhpCleanup" :retained-ids="retainedIds" :upgrade-blocked="upgradeBlocked" :site-count="phpSiteCount" :running-site-count="runningPhpSiteCount"
               @select="selectRuntime" @change="requestPhpChange" @configure="openPhpConfig" @files="requestPhpFiles"
@@ -961,7 +963,7 @@ onMounted(async () => {
           <label class="environment-search">搜索环境<input v-model="environmentSearch" type="search" placeholder="名称、版本或路径" /></label>
             <p v-if="catalogError || catalogRefreshStatus" class="php-update-status" :role="catalogError ? 'alert' : 'status'">{{ catalogError || catalogRefreshStatus }}</p>
           <RuntimeList v-if="visibleGroups.length" class="runtime-list full" role="list" aria-label="本机环境列表" :aria-busy="isScanning"
-            :groups="visibleGroups" :artifacts="catalogArtifacts" :commands="phpCommands" :default-id="defaultPhp?.id ?? null"
+            :groups="visibleGroups" :artifacts="catalogArtifacts" :commands="phpCommands" :composer-commands="composerCommands" :default-id="defaultPhp?.id ?? null"
             :selected-id="selectedRuntime?.id ?? null" :pending-id="pendingRuntimeId" :changing-files="changingPhpFiles"
             :files-blocked="hasPendingPhpCleanup" :retained-ids="retainedIds" :upgrade-blocked="upgradeBlocked" :site-count="phpSiteCount" :running-site-count="runningPhpSiteCount"
             @select="selectRuntime" @change="requestPhpChange" @configure="openPhpConfig" @files="requestPhpFiles"
@@ -982,6 +984,7 @@ onMounted(async () => {
           :config-revision="configRevision" :changed-ini-server-ids="changedIniServerIds"
           @configure="(runtime, event) => openPhpConfig(runtime, 'ini', event)"
           @configure-project="(runtime, event, project) => openPhpConfig(runtime, 'ini', event, project)"
+          @manage-extension="(runtime, event, project, name) => openPhpConfig(runtime, 'extensions', event, project, name)"
           @refresh="phpServer.refresh(true)" @changed="refreshEnvironmentAndSites" @environment="viewEnvironment"
           @download="openPhpCatalog" @import="openPhpImport" @logs="openPhpServerLog" @open="phpServer.open"
           @stop="stopPhpSite" @start="phpServer.startSaved" @restart="phpServer.restart" @diagnose="phpServer.diagnose"
@@ -1002,6 +1005,7 @@ onMounted(async () => {
     :action="confirmChange.action"
     :commands="confirmChange.commands"
     :runtime-labels="runtimeLabels"
+    :previous-bindings="commandBindings"
     :replaced-path="runtimes.find(({ id }) => id === confirmChange?.commands.replacedRuntimeId)?.path ?? null"
     :updating="confirmChange.updating"
     :sync-commands="activePhp.some(({ id }) => !phpCommands[id])"
@@ -1047,6 +1051,8 @@ onMounted(async () => {
     :runtime="confirmFiles.runtime"
     :plan="confirmFiles.plan"
     :action="confirmFiles.action"
+    :previous-bindings="commandBindings"
+    :runtime-labels="runtimeLabels"
     :cleanup="Boolean(confirmFiles.cleanupOperationId)"
     :manual-removal="confirmFiles.manualRemoval"
     :sites-by-pid="plannedPhpSites"
@@ -1062,6 +1068,7 @@ onMounted(async () => {
     @refresh="loadManualPhpFiles()"
   />
   <PhpUpgradeConfirmDialog v-if="upgrade" :runtime="upgrade.runtime" :plan="upgrade.plan" :retained="retainedIds.has(upgrade.runtime.id)"
+    :previous-bindings="commandBindings" :runtime-labels="runtimeLabels"
     :sites="upgradePhpSites"
     :busy="isApplying" :error="upgradeError" @cancel="cancelPhpUpgrade" @confirm="applyPhpUpgrade" />
   <PhpConfigDrawer
@@ -1069,6 +1076,8 @@ onMounted(async () => {
     :key="configRuntime.id"
     :runtime="configRuntime"
     :project="configProject"
+    :initial-extension="configExtension"
+    @extensions-changed="configRevision++; refreshEnvironmentAndSites()"
     :service="service"
     :initial-tab="configTab"
     :needs-command-update="configRuntime.activation === 'active' && !phpCommands[configRuntime.id]"

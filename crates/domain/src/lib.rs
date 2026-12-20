@@ -284,6 +284,8 @@ pub enum EnvironmentChangeAction {
     SaveSite,
     #[serde(rename = "remove-site")]
     RemoveSite,
+    #[serde(rename = "manage-php-extension")]
+    ManagePhpExtension,
 }
 
 /// Fetch bad ports within the supported site range (https://fetch.spec.whatwg.org/#port-blocking).
@@ -343,6 +345,57 @@ pub struct PhpUpgradeBinding {
     pub config_identity: String,
     pub extensions: Vec<String>,
     pub external_extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_migrations: Vec<PhpExtensionMigration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PhpExtensionMigrationAction {
+    Migrate,
+    KeepSource,
+    ReuseTarget,
+    Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpExtensionMigration {
+    pub dll_name: String,
+    pub artifact_id: Option<String>,
+    pub enabled: bool,
+    pub action: PhpExtensionMigrationAction,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PhpExtensionAction {
+    Install,
+    Upgrade,
+    Uninstall,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhpExtensionBinding {
+    pub action: PhpExtensionAction,
+    pub artifact_id: String,
+    pub name: String,
+    pub version: String,
+    pub previous_version: Option<String>,
+    pub dll_path: String,
+    pub php_build: String,
+    pub source_identity: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_file_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_file_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_sha256: Option<String>,
+    pub size: u64,
+    pub manual: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
