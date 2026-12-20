@@ -12,7 +12,7 @@ Commit reviewed sources, prepare Composer and build the installer from the repos
 node scripts/catalog/prepare-composer.mjs
 pnpm --dir apps/tauri bundle:windows
 pwsh -NoProfile -File scripts/windows/New-PreviewRelease.ps1 `
-  -OutputDirectory artifacts/releases/v0.0.2
+  -OutputDirectory artifacts/releases/v0.0.3
 ```
 
 The output directory must not exist. The helper collects the version-matched
@@ -94,7 +94,7 @@ not part of the script's result:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-PackagedPhpEnableSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe `
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe `
   -PhpPath R:\App\Env\php\php8.5.11\php.exe
 ```
 
@@ -105,7 +105,7 @@ roots:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-SqliteMigrationSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
 ```
 
 ## Installer smoke
@@ -119,7 +119,7 @@ under `env\`, `bin\`, `docs\`, and the install root.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
 ```
 
 `Test-InstallerUpgradeSmoke.ps1` installs a previous preview, overlays the
@@ -134,7 +134,7 @@ account or a VM since NSIS also changes the current user's install registration.
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerUpgradeSmoke.ps1 `
   -PreviousInstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-final\cxszn_menv_0.0.2_x64-setup.exe `
-  -CurrentInstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.2_x64-setup.exe
+  -CurrentInstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
 ```
 
 1. Run `New-MenvDevSigningCertificate.ps1` to create a short-lived, local

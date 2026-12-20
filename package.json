@@ -1,11 +1,11 @@
 {
   "name": "cxszn-menv",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Windows-first multi-runtime development environment manager",
   "packageManager": "pnpm@11.16.0",
   "scripts": {
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm --filter @cxszn-menv/core build && pnpm -r --if-present test",
     "test:core": "pnpm --filter @cxszn-menv/core test",
     "typecheck": "pnpm -r --if-present typecheck",
     "build": "pnpm -r --if-present build",

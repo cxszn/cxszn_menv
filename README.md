@@ -6,12 +6,12 @@ MEnv 面向需要管理多个本地开发环境的 Windows 开发者，目前重
 你可以从已验证的官方来源清单下载 PHP，也可以登记已有的 `php.exe`，在确认后启用所需版本。
 面板分别显示安装来源、启用状态和健康状态，帮助你看清“电脑上有哪些环境”和“哪些版本已启用、哪个是命令行默认版本”。
 
-[下载 EXE 安装包](https://github.com/cxszn/cxszn_menv/releases/download/v0.0.2/cxszn_menv_0.0.2_x64-setup.exe)
-· [下载 ZIP 程序包](https://github.com/cxszn/cxszn_menv/releases/download/v0.0.2/cxszn_menv_0.0.2_windows-x64.zip)
-· [版本发布页](https://github.com/cxszn/cxszn_menv/releases/tag/v0.0.2)
+[下载 EXE 安装包](https://github.com/cxszn/cxszn_menv/releases/download/v0.0.3/cxszn_menv_0.0.3_x64-setup.exe)
+· [下载 ZIP 程序包](https://github.com/cxszn/cxszn_menv/releases/download/v0.0.3/cxszn_menv_0.0.3_windows-x64.zip)
+· [版本发布页](https://github.com/cxszn/cxszn_menv/releases/tag/v0.0.3)
 · [详细使用说明](./docs/windows-preview.zh-CN.md)
 
-> 当前版本为 **0.0.2 未签名开发者预览版**，首发支持 **Windows 11 x64**。
+> 当前版本为 **0.0.3 未签名开发者预览版**，首发支持 **Windows 11 x64**。
 > PHP 提供版本管理；Node.js、Python 和 MySQL 客户端目前仅支持只读检测。
 
 ## MEnv 能做什么
@@ -154,17 +154,17 @@ PHP 可以选择版本启用；Node.js、Python 和 MySQL 客户端显示为“�
 
 ## 实现范围与预览版说明
 
-MEnv 是 Windows 11 优先的多运行时开发环境管理器。`0.0.2` 当前是 unsigned developer preview，交付了 PHP 只读扫描/手动探测、Node/Python/MySQL client 只读扫描、HKCU PATH lease、app-owned shim、共享 Rust application service、Tauri NSIS current-user 安装包、ConPTY 结构化适配器、Ed25519 catalog 信任根/官方 PHP artifact 清单和安全安装器 adapter。Node/Python/MySQL 尚未接入安装、切换或 PATH 接管；macOS 仍只保留扩展契约。
+MEnv 是 Windows 11 优先的多运行时开发环境管理器。`0.0.3` 当前是 unsigned developer preview，交付了 PHP 只读扫描/手动探测、Node/Python/MySQL client 只读扫描、HKCU PATH lease、app-owned shim、共享 Rust application service、Tauri NSIS current-user 安装包、ConPTY 结构化适配器、Ed25519 catalog 信任根/官方 PHP artifact 清单和安全安装器 adapter。Node/Python/MySQL 尚未接入安装、切换或 PATH 接管；macOS 仍只保留扩展契约。
 
 安装后的 `bin\cxszn-menv.exe` 提供 JSON CLI，支持 `doctor`、`runtimes list`、`runtime scan/verify`、`catalog list --kind php`、`operation get/cancel` 及 `runtime add/enable/disable/set-default`。写操作仍须经过共享确认流程。
 
-版本变更见 [CHANGELOG.md](./CHANGELOG.md)，发布门禁见 [tasks/release-0.0.2.md](./tasks/release-0.0.2.md)。
+版本变更见 [CHANGELOG.md](./CHANGELOG.md)，正式发行前的待验事项见 [Windows 验收说明](./tasks/windows11-acceptance.md)。
 当前仓库尚未声明开源许可证；本版本源码公开不等于授予生产、再分发或商用许可。
 这是 `0.x` 预览 API，公共 JSON、CLI 和 MCP schema 仍可能在后续版本发生不兼容调整。
 安全问题报告方式见 [SECURITY.md](./SECURITY.md)。
 
-`0.0.2` 以 GitHub prerelease 形式交付，仍是未签名开发者预览版。下载
-[EXE 安装包与 ZIP 程序包](https://github.com/cxszn/cxszn_menv/releases/tag/v0.0.2)，
+`0.0.3` 以 GitHub prerelease 形式交付，仍是未签名开发者预览版。下载
+[EXE 安装包与 ZIP 程序包](https://github.com/cxszn/cxszn_menv/releases/tag/v0.0.3)，
 使用说明见 [Windows 预览版说明](./docs/windows-preview.zh-CN.md)。catalog/GUI 完整回滚、
 终端、干净机和正式发行门禁仍待完成；第三方声明见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
 

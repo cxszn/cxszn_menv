@@ -2,6 +2,28 @@
 
 All notable changes to MEnv are documented here.
 
+## [0.0.3] - 2026-12-20 (Developer Preview)
+
+Windows 11 x64 unsigned developer preview. Existing users should run
+**环境管理 → 更多 → 更新命令** for PHP versions enabled with an older build.
+
+### Added
+
+- Enable PHP versions side by side, select the default CLI version and run
+  matching Composer commands such as `composer83` and `composer85`.
+- Manage multiple local websites per PHP installation with separate ports,
+  project and document roots, optional site-specific configuration and restart controls.
+- Inspect built-in and loaded extensions, check project requirements and install
+  compatible extensions from the signed catalog. Imagick 3.8.1 includes its
+  ImageMagick runtime for PHP 8.3–8.5 x64 TS and NTS.
+- Install PHP under the client directory, migrate existing installations and
+  upgrade or roll back within a PHP branch. External writes require confirmation.
+
+### Fixed
+
+- Build the core package before running workspace tests on a clean checkout.
+- Check archived PHP downloads against the official directory and exact file name.
+
 ## [0.0.2] - 2026-10-13 (Developer Preview)
 
 Windows x64 unsigned developer preview, distributed as an EXE installer and a

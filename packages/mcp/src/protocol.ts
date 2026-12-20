@@ -114,7 +114,7 @@ export interface McpServerOptions {
 }
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
-export const DEFAULT_SERVER_INFO = Object.freeze({ name: "cxszn-menv", version: "0.0.2" });
+export const DEFAULT_SERVER_INFO = Object.freeze({ name: "cxszn-menv", version: "0.0.3" });
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
   {

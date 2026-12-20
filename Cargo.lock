@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-application"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cxszn-menv-domain",
  "cxszn-menv-ports",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cxszn-menv-application",
  "cxszn-menv-domain",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-domain"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "thiserror 1.0.69",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-platform-windows"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.22.1",
  "cxszn-menv-domain",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-ports"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cxszn-menv-domain",
  "thiserror 1.0.69",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "cxszn-menv-tauri"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cxszn-menv-core",
  "serde",

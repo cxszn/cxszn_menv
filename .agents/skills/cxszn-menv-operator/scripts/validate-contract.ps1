@@ -72,7 +72,9 @@ Require ([string]$officialCatalog.signature.algorithm -eq 'ed25519') 'Official P
 Require (@($officialCatalog.artifacts).Count -gt 0) 'Official PHP catalog must contain artifacts.'
 foreach ($officialArtifact in @($officialCatalog.artifacts)) {
     Require ([string]$officialArtifact.source.host -eq 'downloads.php.net') "Official PHP catalog source host is not fixed: $($officialArtifact.artifact_id)"
-    Require ([string]$officialArtifact.source.artifact_path -match '^/~windows/releases/[A-Za-z0-9][A-Za-z0-9._+-]*\.zip$') "Official PHP catalog path is not fixed: $($officialArtifact.artifact_id)"
+    $fileName = [string]$officialArtifact.file_name
+    Require ($fileName -cmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*\.zip$') "Invalid PHP archive name: $($officialArtifact.artifact_id)"
+    Require ([string]$officialArtifact.source.artifact_path -cin @("/~windows/releases/$fileName", "/~windows/releases/archives/$fileName")) "Official PHP catalog path is not fixed: $($officialArtifact.artifact_id)"
 }
 
 Require ([string]$fixture.schema_version -eq '1') 'Fixture schema_version must be 1.'

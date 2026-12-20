@@ -1,12 +1,12 @@
-# MEnv 0.0.2 Windows x64 开发者预览版
+# MEnv 0.0.3 Windows x64 开发者预览版
 
 本版本为未签名预览版（NotSigned），不是完成全部验收的正式版。
 
 ## 下载与运行
 
-- `cxszn_menv_0.0.2_x64-setup.exe` 仅为当前用户安装。向导按 Windows 显示语言自动使用简体中文或英文，其他语言默认显示简体中文。
+- `cxszn_menv_0.0.3_x64-setup.exe` 仅为当前用户安装。向导按 Windows 显示语言自动使用简体中文或英文，其他语言默认显示简体中文。
   安装包内嵌 WebView2 引导程序。如果电脑缺少 WebView2 Runtime，安装时仍需要联网获取它。
-- `cxszn_menv_0.0.2_windows-x64.zip`：解压后双击 `MEnv.exe`。
+- `cxszn_menv_0.0.3_windows-x64.zip`：解压后双击 `MEnv.exe`。
   只有 `cxszn-menv.exe` 的旧版程序包中，双击该文件。
   电脑需已安装 Microsoft Edge WebView2 Runtime。这个 ZIP 不包含离线 Runtime。
 - 请将完整程序包放到可写的长期目录。根目录的 `MEnv.exe` 是桌面入口，`bin` 存放辅助程序，`docs` 存放说明。新下载的 PHP 位于 `env\php\<完整版本号>` 下，`php.ini` 与 `php.exe` 同目录。状态库、命令入口和历史配置备份仍在 `%LOCALAPPDATA%\cxszn-menv`。

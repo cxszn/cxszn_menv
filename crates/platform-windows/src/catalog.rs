@@ -28,7 +28,7 @@ pub const EMBEDDED_PHP_CATALOG_JSON: &str =
     include_str!("../../../catalog/manifests/php-windows-official.json");
 pub const EMBEDDED_RUNTIME_TRUST_ROOT_JSON: &str =
     include_str!("../../../catalog/trust/runtime-root.json");
-const APP_VERSION: &str = "0.0.2";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MAX_CATALOG_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 

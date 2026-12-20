@@ -13,7 +13,7 @@ const trustRoot = JSON.parse(readFileSync(resolve(root, 'catalog/trust/runtime-r
 const catalog = JSON.parse(readFileSync(resolve(root, 'catalog/manifests/php-windows-official.json'), 'utf8'));
 const verified = verifyCatalogSignature(catalog, {
   trustRoot,
-  appVersion: process.env.MENV_APP_VERSION ?? '0.0.2',
+  appVersion: process.env.MENV_APP_VERSION ?? JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version,
   now: new Date(process.env.MENV_CATALOG_NOW ?? Date.now()),
 });
 
