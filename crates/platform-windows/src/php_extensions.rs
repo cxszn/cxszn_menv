@@ -22,7 +22,7 @@ use std::{
 
 pub use crate::php_files::WindowsPhpFileStore as WindowsPhpExtensionStore;
 mod imagick;
-mod publication;
+pub(crate) mod publication;
 use publication::read_lock as lock_extension_file;
 use publication::{file_proof, replace_files, FileProof};
 

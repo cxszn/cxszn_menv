@@ -2,7 +2,7 @@
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
-foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel', 'native-change-plan', 'native-web-service', 'native-php-ini', 'native-php-extension')) {
+foreach ($contract in @('native-confirmation-token', 'native-install-plan-cancel', 'native-change-plan', 'native-web-service', 'native-php-ini', 'native-php-extension', 'native-client-update')) {
     $schema = Join-Path $RepoRoot "crates/application/schema/$contract.schema.json"
     $fixturePath = Join-Path $RepoRoot "crates/application/schema/fixtures/$contract.cases.json"
     $cases = Get-Content -LiteralPath $fixturePath -Raw | ConvertFrom-Json -AsHashtable

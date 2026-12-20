@@ -683,4 +683,4 @@ export function createTauriRuntimeService(): RuntimeService {
   };
 }
 
-export { isTauriRuntime };
+export { call as callNative, isTauriRuntime };

@@ -80,7 +80,7 @@ describe("MCP JSON-RPC server", () => {
 
     expect(parsed.result.protocolVersion).toBe("2025-11-25");
     expect(parsed.result.capabilities.tools).toEqual({});
-    expect(parsed.result.serverInfo).toMatchObject({ name: "cxszn-menv", version: "0.0.3" });
+    expect(parsed.result.serverInfo).toMatchObject({ name: "cxszn-menv", version: "0.0.4" });
 
     const toolsResponse = await server.handleLine(request(2, "tools/list"));
     const tools = (JSON.parse(toolsResponse ?? "null") as { result: { tools: Array<{ name: string }> } }).result.tools;

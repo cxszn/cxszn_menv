@@ -8,6 +8,8 @@
 mod cli_confirmation;
 #[cfg(all(test, windows))]
 mod cli_confirmation_tests;
+#[cfg(windows)]
+mod client_update;
 #[cfg(all(test, windows))]
 mod imagick_live_tests;
 #[cfg(all(test, windows))]
@@ -78,6 +80,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct AppState {
     service: Arc<cxszn_menv_core::DefaultService>,
+    #[cfg(windows)]
+    client_updates: Arc<client_update::Updates>,
     #[cfg(windows)]
     php_install_plans: Arc<Mutex<HashMap<String, PhpInstallPlanRecord>>>,
     #[cfg(windows)]
@@ -182,6 +186,8 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             service: Arc::new(default_service()),
+            #[cfg(windows)]
+            client_updates: Arc::default(),
             #[cfg(windows)]
             php_install_plans: Arc::new(Mutex::new(load_php_install_plans())),
             #[cfg(windows)]
@@ -1855,6 +1861,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            client_update::check_client_update,
+            client_update::confirm_client_update,
+            client_update::download_client_update,
+            client_update::cancel_client_update,
+            client_update::open_client_update_folder,
+            client_update::install_client_update,
             get_environment_state,
             scan_installed_runtimes,
             plan_php_path_registration,

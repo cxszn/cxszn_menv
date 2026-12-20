@@ -12,7 +12,7 @@ Commit reviewed sources, prepare Composer and build the installer from the repos
 node scripts/catalog/prepare-composer.mjs
 pnpm --dir apps/tauri bundle:windows
 pwsh -NoProfile -File scripts/windows/New-PreviewRelease.ps1 `
-  -OutputDirectory artifacts/releases/v0.0.3
+  -OutputDirectory artifacts/releases/v0.0.4
 ```
 
 The output directory must not exist. The helper collects the version-matched
@@ -20,9 +20,27 @@ NSIS installer and a ZIP with `MEnv.exe` at the root, `bin\cxszn-menv.exe`, the
 official Composer under `bin\composer.phar`, Chinese guides and third-party
 notices under `docs\`, and source-commit metadata. Both packaging entry points
 fail if the pinned Composer cache is missing or fails offline verification.
-It reopens the ZIP and checks every entry's SHA-256. Publish the two assets plus
-SHA256SUMS.txt. The ZIP requires an existing WebView2 Runtime and uses user AppData
-for state.
+It reopens the ZIP and checks every entry's SHA-256. The ZIP requires an existing
+WebView2 Runtime and uses user AppData for state.
+
+After packaging a new preview, sign and verify the update manifest locally from
+the repository root:
+
+```powershell
+node scripts/catalog/sign-client-update.mjs --sign artifacts/releases/v0.0.4
+node scripts/catalog/sign-client-update.mjs --verify artifacts/releases/v0.0.4
+```
+
+Signing requires the existing private development key under `catalog/private/`.
+It checks the packaged EXE and ZIP against `release-manifest.json` and creates
+`menv-update.json` once. Verification checks the signed manifest and both assets
+using the repository's public trust root. It works offline in any directory
+containing those three files.
+
+Upload the EXE, ZIP, `SHA256SUMS.txt` and `menv-update.json` together to the
+matching GitHub prerelease. Keep the asset filenames unchanged. The manifest
+signature authenticates the update metadata and the listed downloads. Windows
+publisher trust requires a separate Authenticode signature.
 
 After building, run `pwsh -NoProfile -File scripts/windows/Test-InstallerLanguages.ps1`
 to check the generated NSIS script and the Simplified Chinese and English
@@ -94,7 +112,7 @@ not part of the script's result:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-PackagedPhpEnableSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe `
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.4_x64-setup.exe `
   -PhpPath R:\App\Env\php\php8.5.11\php.exe
 ```
 
@@ -105,7 +123,7 @@ roots:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-SqliteMigrationSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.4_x64-setup.exe
 ```
 
 ## Installer smoke
@@ -119,7 +137,7 @@ under `env\`, `bin\`, `docs\`, and the install root.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerSmoke.ps1 `
-  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
+  -InstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.4_x64-setup.exe
 ```
 
 `Test-InstallerUpgradeSmoke.ps1` installs a previous preview, overlays the
@@ -134,7 +152,7 @@ account or a VM since NSIS also changes the current user's install registration.
 ```powershell
 pwsh -NoProfile -File .\scripts\windows\Test-InstallerUpgradeSmoke.ps1 `
   -PreviousInstallerPath .\artifacts\cxszn_menv-windows-x64-nsis-unsigned-0.0.2-final\cxszn_menv_0.0.2_x64-setup.exe `
-  -CurrentInstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.3_x64-setup.exe
+  -CurrentInstallerPath .\target\x86_64-pc-windows-msvc\release\bundle\nsis\cxszn_menv_0.0.4_x64-setup.exe
 ```
 
 1. Run `New-MenvDevSigningCertificate.ps1` to create a short-lived, local

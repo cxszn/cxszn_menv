@@ -1,0 +1,62 @@
+{
+  "valid": {
+    "currentVersion": "0.0.3", "version": "0.0.4", "prerelease": true, "notes": "Preview release",
+    "status": "available", "packageKind": "installer", "planId": "07a2ba50-50af-42c7-9cd9-be95ca793ac1",
+    "fileName": "cxszn_menv_0.0.4_x64-setup.exe", "sizeBytes": 1024,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "variants": [
+    { "name": "available ZIP at the size limit", "set": {
+      "packageKind": "zip", "fileName": "cxszn_menv_0.0.4_windows-x64.zip", "sizeBytes": 134217728
+    } },
+    { "name": "current version without a download plan", "value": {
+      "currentVersion": "0.0.4", "version": "0.0.4", "prerelease": true, "notes": "", "status": "current", "packageKind": "zip"
+    } },
+    { "name": "unavailable version with reason", "value": {
+      "currentVersion": "0.0.3", "version": "0.0.4", "prerelease": true, "notes": "", "status": "unavailable",
+      "packageKind": "installer", "reason": "The update manifest is unavailable."
+    } },
+    { "name": "download result", "value": {
+      "path": "C:\\MEnv\\updates\\cxszn_menv_0.0.4_x64-setup.exe", "operationId": "a8d13139-f30a-495c-9641-efe1ef8fbf12"
+    } },
+    { "name": "signed manifest shape", "value": {
+      "schema_version": "1", "catalog_id": "menv-windows-update", "repository": "cxszn/cxszn_menv",
+      "version": "0.0.4", "platform": "windows", "arch": "x86_64", "prerelease": true,
+      "generated_at": "2026-12-19T15:30:00.123Z", "expires_at": "2026-12-20T15:30:00.123Z",
+      "min_app_version": "0.0.3", "revoked": false,
+      "signature": {
+        "algorithm": "ed25519", "key_id": "example-only",
+        "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "assets": [
+        { "file_name": "cxszn_menv_0.0.4_x64-setup.exe", "size_bytes": 1024, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        { "file_name": "cxszn_menv_0.0.4_windows-x64.zip", "size_bytes": 2048, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+      ]
+    } }
+  ],
+  "invalid": [
+    { "name": "unknown update status", "set": { "status": "failed" } },
+    { "name": "available update without plan ID", "remove": "planId" },
+    { "name": "available update without file name", "remove": "fileName" },
+    { "name": "available update without size", "remove": "sizeBytes" },
+    { "name": "available update without digest", "remove": "sha256" },
+    { "name": "invalid plan ID", "set": { "planId": "sample-plan" } },
+    { "name": "installer plan with ZIP name", "set": { "fileName": "cxszn_menv_0.0.4_windows-x64.zip" } },
+    { "name": "ZIP plan with installer name", "variant": "available ZIP at the size limit", "set": { "fileName": "cxszn_menv_0.0.4_x64-setup.exe" } },
+    { "name": "installer plan with directory component", "set": { "fileName": "update/cxszn_menv_0.0.4_x64-setup.exe" } },
+    { "name": "empty update asset", "set": { "sizeBytes": 0 } },
+    { "name": "oversized update asset", "set": { "sizeBytes": 134217729 } },
+    { "name": "uppercase digest", "set": { "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } },
+    { "name": "unavailable update without reason", "variant": "unavailable version with reason", "remove": "reason" },
+    { "name": "download result without operation ID", "variant": "download result", "remove": "operationId" },
+    { "name": "manifest version uses tag prefix", "variant": "signed manifest shape", "set": { "version": "v0.0.4" } },
+    { "name": "manifest uses wrong repository", "variant": "signed manifest shape", "set": { "repository": "example/cxszn_menv" } },
+    { "name": "manifest uses non-UTC timestamp", "variant": "signed manifest shape", "set": { "generated_at": "2026-12-19T23:30:00.123+08:00" } },
+    { "name": "manifest timestamp month is out of range", "variant": "signed manifest shape", "set": { "generated_at": "2026-99-19T15:30:00Z" } },
+    { "name": "manifest has no assets", "variant": "signed manifest shape", "set": { "assets": [] } },
+    { "name": "manifest is revoked", "variant": "signed manifest shape", "set": { "revoked": true } },
+    { "name": "signature uses padded base64", "variant": "signed manifest shape", "within": "signature", "set": {
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+    } }
+  ]
+}

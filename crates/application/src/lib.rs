@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub mod client_update;
 mod confirmation;
 mod php_commands;
 mod php_extensions;

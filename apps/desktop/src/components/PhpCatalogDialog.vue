@@ -149,7 +149,7 @@ function formatSize(sizeBytes?: number): string {
       <div class="catalog-footer">
         <span role="status">{{ refreshStatus }}</span>
         <button type="button" class="button ghost" :disabled="loading || Boolean(busyArtifactId)" @click="emit('refresh')">
-          {{ loading ? '检查中…' : '检查更新' }}
+          {{ loading ? '检查中…' : '检查 PHP 更新' }}
         </button>
       </div>
   </dialog>

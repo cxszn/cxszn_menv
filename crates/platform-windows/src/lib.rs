@@ -6,6 +6,8 @@
 
 pub mod catalog;
 #[cfg(windows)]
+pub mod client_update;
+#[cfg(windows)]
 mod composer;
 pub mod conpty;
 #[cfg(windows)]

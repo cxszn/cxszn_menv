@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import ActivityList from './components/ActivityList.vue';
 import AppSidebar from './components/AppSidebar.vue';
+import ClientUpdateDialog from './components/ClientUpdateDialog.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import PhpCatalogDialog from './components/PhpCatalogDialog.vue';
 import PhpFilesConfirmDialog from './components/PhpFilesConfirmDialog.vue';
@@ -15,6 +16,8 @@ import SiteManagement from './components/SiteManagement.vue';
 import RuntimeList from './components/RuntimeList.vue';
 import StatusPill from './components/StatusPill.vue';
 import WebServerDiagnosticsDialog from './components/WebServerDiagnosticsDialog.vue';
+import { useClientUpdate } from './components/clientUpdate';
+import { createClientUpdateService } from './services/clientUpdate';
 import { createMockRuntimeService } from './services/mockRuntimeService';
 import { phpSitePathKey } from './services/phpSiteFields';
 import { matchesPhpSiteRuntime, phpSitesForProcesses, phpSitesForRuntime, savedPhpSitesForRuntime, usePhpServer, type PhpServerState } from './services/phpServer';
@@ -108,6 +111,14 @@ let configTrigger: HTMLElement | null = null;
 const phpServer = usePhpServer(service, describeError);
 const { active: activePhpSites, sites: phpSites, websites, busySiteIds, refreshing: phpSitesRefreshing,
   statusError: phpSitesStatusError } = phpServer;
+const clientUpdate = useClientUpdate(createClientUpdateService(), async () => {
+  await phpServer.refresh(true);
+  if (activePhpSites.value.length) return 'running';
+  if (phpSitesStatusError.value || phpSitesRefreshing.value || phpServer.starting.value || busySiteIds.value.length) return 'unknown';
+  return 'clear';
+});
+const { entryLabel: clientUpdateLabel } = clientUpdate;
+let clientUpdateTrigger: HTMLElement | null = null;
 const phpServerLogId = ref<string | null>(null);
 const sitesRuntimeId = ref<string | null>(null);
 const runtimeTools = ref<HTMLDetailsElement | null>(null);
@@ -572,7 +583,7 @@ async function loadPhpCatalog(refreshFromWeb = false, silent = false) {
     }
   } catch (error) {
     if (!silent || isCatalogOpen.value) {
-      catalogError.value = describeError(error, refreshFromWeb ? '检查更新失败，可继续使用现有版本' : '暂时无法读取 PHP 版本清单');
+      catalogError.value = describeError(error, refreshFromWeb ? '检查 PHP 更新失败，可继续使用现有版本' : '暂时无法读取 PHP 版本清单');
     }
   } finally {
     isCatalogLoading.value = false;
@@ -766,6 +777,18 @@ function formatPlatform() {
   return snapshot.value?.platformLabel ?? 'Windows 11 · 当前用户';
 }
 
+function openClientUpdate(event: MouseEvent) {
+  clientUpdateTrigger = event.currentTarget as HTMLElement;
+  void clientUpdate.show();
+}
+
+async function closeClientUpdate() {
+  clientUpdate.hide();
+  await nextTick();
+  clientUpdateTrigger?.focus();
+  clientUpdateTrigger = null;
+}
+
 onMounted(async () => {
   autoCheckUpdates.value = localStorage.getItem(autoCheckKey) !== 'false';
   retainedIds.value = new Set(localStorage.getItem(retainedVersionsKey)?.split('\n').filter(Boolean));
@@ -779,7 +802,7 @@ onMounted(async () => {
   <a class="skip-link" href="#main-content">跳转到主要内容</a>
   <div class="app-shell">
     <AppSidebar :active-view="activeView" :running-site-count="runningPhpSites.length" :status-unknown="Boolean(phpSitesStatusError)"
-      @select="sitesRuntimeId = null; activeView = $event" />
+      :update-label="clientUpdateLabel" @update="openClientUpdate" @select="sitesRuntimeId = null; activeView = $event" />
 
     <main id="main-content" class="main-content" tabindex="-1">
       <header class="topbar">
@@ -897,7 +920,7 @@ onMounted(async () => {
             <div class="panel-heading runtime-toolbar">
               <div><p class="eyebrow">RUNTIMES</p><h2 id="runtime-panel-title" tabindex="-1">环境状态</h2></div>
               <div class="panel-heading-actions">
-                <button type="button" class="text-button" :disabled="isCatalogLoading" @click="loadPhpCatalog(true)">{{ isCatalogLoading ? '检查中…' : '检查更新' }}</button>
+                <button type="button" class="text-button" :disabled="isCatalogLoading" @click="loadPhpCatalog(true)">{{ isCatalogLoading ? '检查中…' : '检查 PHP 更新' }}</button>
                 <button type="button" class="button ghost compact-button" @click="openPhpCatalog">下载 PHP</button>
                 <button type="button" class="button secondary compact-button" aria-haspopup="dialog" :disabled="upgradeBlocked" @click="openPhpImport">手动导入</button>
                 <button type="button" class="text-button" @click="activeView = 'runtimes'">全部查看 <span aria-hidden="true">→</span></button>
@@ -941,7 +964,7 @@ onMounted(async () => {
               <span class="panel-subtitle">上次官网更新检查：{{ formatRecordedTime(lastOfficialCheckAt) }}</span>
             </div>
             <div class="panel-heading-actions">
-              <button type="button" class="button ghost" :disabled="isCatalogLoading" @click="loadPhpCatalog(true)">{{ isCatalogLoading ? '检查中…' : '检查更新' }}</button>
+              <button type="button" class="button ghost" :disabled="isCatalogLoading" @click="loadPhpCatalog(true)">{{ isCatalogLoading ? '检查中…' : '检查 PHP 更新' }}</button>
               <button type="button" class="button primary" @click="openPhpCatalog">下载 PHP</button>
               <button type="button" class="button secondary" aria-haspopup="dialog" :disabled="upgradeBlocked" @click="openPhpImport">手动导入</button>
               <button type="button" class="button secondary" :disabled="isScanning" @click="scanEnvironment">{{ isScanning ? '扫描中…' : '重新扫描' }}</button>
@@ -999,6 +1022,7 @@ onMounted(async () => {
     </main>
   </div>
 
+  <ClientUpdateDialog v-if="clientUpdate.state.visible" :update="clientUpdate" :preview="!nativeRuntime" @close="closeClientUpdate" />
   <ConfirmDialog
     v-if="confirmChange"
     :runtime="confirmChange.runtime"

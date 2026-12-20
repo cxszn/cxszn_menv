@@ -18,7 +18,7 @@ use windows::Win32::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct FileProof {
+pub(crate) struct FileProof {
     pub id: String,
     pub sha256: String,
     pub size: u64,
@@ -59,7 +59,7 @@ pub(crate) fn read_lock(path: &Path) -> Result<File, PortError> {
     Ok(file)
 }
 
-pub(super) fn lock_dir(path: &Path, movable: bool) -> Result<File, PortError> {
+pub(crate) fn lock_dir(path: &Path, movable: bool) -> Result<File, PortError> {
     ensure_no_reparse(path, false)?;
     let access = if movable {
         FILE_GENERIC_READ | DELETE
@@ -126,7 +126,7 @@ pub(super) fn writable(path: &Path, create: bool) -> Result<File, PortError> {
 
 // Windows loaders need the writable handle closed. Recheck the same file ID
 // and bytes under a read lock before the isolated probe and state commit.
-pub(super) fn publish(
+pub(crate) fn publish(
     path: &Path,
     plan: &str,
     bytes: &[u8],
